@@ -11,6 +11,7 @@ import { serveBrowserChannel } from "../browser-channel.mjs";
 import { PostClient } from "../post-client.mjs";
 import test from "node:test";
 import { createRuntime, internals, normalizeConfig } from "../runtime.mjs";
+import { createDiagnosticJournal } from "../diagnostics.mjs";
 
 const TOKEN = "correct-horse-battery-staple";
 const TOKEN_HASH = createHash("sha256").update(TOKEN).digest("hex");
@@ -259,6 +260,7 @@ async function fixture(t, customConfig = config(), options = {}) {
     randomUUID: options.randomUUID,
     realpath: options.realpath ?? (() => "/nix/store/00000000000000000000000000000000-pi/bin/pi"),
     signalProcessGroup: options.signalProcessGroup,
+    diagnostics: options.diagnostics,
   });
   const address = await runtime.listen();
   const baseUrl = `http://127.0.0.1:${address.port}`;
@@ -533,6 +535,65 @@ test("end stops the child and archives history across runtime restarts", async (
   assert.equal(rearchived.body.sessions[0].id, created.nativeSessionId);
   assert.equal(rearchived.body.sessions[0].archived, true);
   assert.equal(await readFile(source, "utf8"), original);
+});
+
+test("disconnected provider failures and retries are journaled without payloads or task replay", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "pi-runtime-diagnostics-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const path = join(dir, "events.jsonl");
+  const diagnostics = createDiagnosticJournal({ path });
+  t.after(() => diagnostics.close());
+  const { runtime, baseUrl, children } = await fixture(t, config({
+    allowedCommands: ["prompt", "get_state", "abort", "abort_retry", "set_auto_retry"],
+  }), { diagnostics });
+  const id = await createSession(baseUrl);
+  const session = runtime.sessions.get(id), child = children[0];
+  const privateText = "FAKE_PRIVATE_PROMPT_AND_CREDENTIAL";
+  child.stderr.write(privateText);
+  child.output({ type: "agent_start" });
+  child.output({ type: "message_end", message: { role: "assistant", stopReason: "error",
+    errorMessage: `WebSocket closed 1012 ${privateText}`,
+    content: [{ type: "toolCall", name: "task", arguments: { prompt: privateText } }] } });
+  child.output({ type: "agent_end", willRetry: true, messages: [privateText] });
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    child.output({ type: "auto_retry_start", attempt, maxAttempts: 3, delayMs: 2000 * 2 ** (attempt - 1),
+      errorMessage: `WebSocket closed 1012 ${privateText}` });
+  }
+  child.output({ type: "auto_retry_end", success: false, attempt: 3, finalError: `WebSocket closed 1012 ${privateText}` });
+  assert.equal(session.clients.size, 0);
+  assert.equal(session.metadata().activity, "running", "retry failure alone is not settlement");
+  assert.equal(child.input, "", "diagnostics never replay a prompt, task, or abort");
+  child.output({ type: "agent_settled", aborted: false });
+  const change = session.sendCommand({ id: "retry-setting", type: "set_auto_retry", enabled: false, extra: privateText });
+  child.output({ type: "response", id: "retry-setting", command: "set_auto_retry", success: true });
+  await change;
+  await runtime.close();
+  await diagnostics.close();
+  const text = await readFile(path, "utf8");
+  assert.equal(text.includes(privateText), false);
+  assert.equal(text.includes("toolCall"), false);
+  const rows = text.trim().split("\n").map(JSON.parse);
+  assert.ok(rows.every((row) => row.sessionId === id && row.nativeSessionId === id));
+  assert.deepEqual(rows.map((row) => row.event), ["session_started", "agent_start", "assistant_error", "agent_end",
+    "auto_retry_start", "auto_retry_start", "auto_retry_start", "auto_retry_end", "agent_settled", "command_requested", "stop_requested", "child_exit"]);
+  assert.equal(rows[2].websocketCode, 1012);
+  assert.deepEqual(rows.filter((row) => row.event === "auto_retry_start").map((row) => row.attempt), [1, 2, 3]);
+  assert.equal(rows.find((row) => row.event === "command_requested").enabled, false);
+  assert.equal(rows.find((row) => row.event === "stop_requested").reason, "runtime_shutdown");
+});
+
+test("diagnostic sink failures cannot stop or change a session", async (t) => {
+  const { runtime, baseUrl, children } = await fixture(t, config(), {
+    diagnostics: { record() { throw new Error("unavailable journal"); } },
+  });
+  const id = await createSession(baseUrl);
+  children[0].output({ type: "agent_start" });
+  children[0].output({ type: "auto_retry_start", attempt: 1, errorMessage: "WebSocket closed 1012" });
+  children[0].output({ type: "agent_end", willRetry: true });
+  assert.equal(runtime.sessions.get(id).metadata().activity, "running");
+  assert.equal(children[0].input, "");
+  children[0].output({ type: "agent_settled", aborted: false });
+  assert.equal(runtime.sessions.get(id).metadata().activity, "idle");
 });
 
 test("list metadata tracks all sessions without per-session RPC or SSE subscriptions", async (t) => {
@@ -1955,9 +2016,10 @@ test("idle cleanup preserves disconnected quiet work and pending dialogs", async
 
 test("settled quiet work becomes eligible for idle cleanup again", async (t) => {
   let currentTime = 1_000;
+  const diagnosticEvents = [];
   const { runtime, baseUrl, children } = await fixture(t, config({
     limits: { idleTimeoutMs: 100, cleanupIntervalMs: 50, shutdownGraceMs: 10, killGraceMs: 10 },
-  }), { now: () => currentTime });
+  }), { now: () => currentTime, diagnostics: { record(event, fields) { diagnosticEvents.push({ event, ...fields }); } } });
   await createSession(baseUrl);
   children[0].output({ type: "agent_start" });
   currentTime = 2_000;
@@ -1967,6 +2029,7 @@ test("settled quiet work becomes eligible for idle cleanup again", async (t) => 
   currentTime = 3_000;
   await new Promise((resolve) => setTimeout(resolve, 150));
   assert.equal(runtime.sessions.size, 0);
+  assert.equal(diagnosticEvents.find((row) => row.event === "stop_requested").reason, "idle_cleanup");
 });
 
 test("idle cleanup and graceful close terminate every child", async (t) => {

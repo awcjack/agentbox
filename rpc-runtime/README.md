@@ -881,7 +881,54 @@ Run the optional offline contract check against the pinned Pi version with
 `pi-rpc-runtime-supervise` uses exponential restart backoff, stops after five
 consecutive processes fail to remain up for 60 seconds, and keeps only the last
 1 MiB of its log by default. Session stderr and event replay are independently
-bounded by API limits. Pi children run in detached process groups on Unix so
+bounded by API limits.
+
+### Persistent lifecycle diagnostics
+
+The runtime entrypoint also writes sanitized JSONL to
+`/home/agent/.agentbox-logs/pi-rpc-diagnostics.jsonl` (under the runtime user's
+home on native installations). Set `PI_RPC_DIAGNOSTIC_LOG_FILE` to an absolute
+path to override it. This is separate from raw supervisor output and does not
+require a browser connection. It appends across restarts and rotates to `.1`,
+retaining at most **1 MiB per file / 2 MiB total**, with files mode `0600` and
+new parent directories mode `0700`. Keep this directory on persistent storage
+if diagnostics must survive container replacement. Do not share the same file
+between concurrent runtime processes.
+
+Records contain timestamps, runtime/native session IDs, lifecycle event names,
+retry attempt/budget/delay, success/abort flags, process exit code/signal, and
+fixed stop reasons (`explicit_end`, `idle_cleanup`, `runtime_shutdown`,
+`conversation_replaced`, `startup_failed`). Provider errors are classified to
+fixed categories; `WebSocket closed 1012` retains only `errorKind: "websocket"`
+and `websocketCode: 1012`. **No raw error text, prompts, message content, tool
+arguments/results, stderr, headers, credentials, model/provider names, or
+workspace paths are copied into this journal.** This covers the runtime's
+supervised primary Pi processes, not every internal workflow-child event.
+
+For a stopped task, inspect `assistant_error`, `auto_retry_start`,
+`auto_retry_end`, `agent_end` (not full completion), `agent_settled`,
+`protocol_error`, `stop_requested`, and `child_exit` for the affected session ID.
+Explicit `abort`, `abort_retry`, and `set_auto_retry` requests are also recorded;
+a request record is not proof that Pi applied it. The journal never retries or
+replays commands. To collect the retained window on the remote instance:
+
+```sh
+# Run as the runtime user, inside the Agentbox container when applicable.
+tail -n 200 /home/agent/.agentbox-logs/pi-rpc-diagnostics.jsonl.1 \
+  /home/agent/.agentbox-logs/pi-rpc-diagnostics.jsonl
+```
+
+The `.1` file exists only after rotation. Collect both files, preferably before
+restarting or replacing the container. These diagnostics are best-effort, not an
+audit trail: the queue is capped at 256 records and drops new records under
+pressure; filesystem failures disable this journal with a fixed stderr warning
+without stopping work. Shutdown drains accepted records. Rotation, a process
+kill, or a full queue can leave an incomplete window; absence of an event is not
+proof that it never happened. Existing SSE replay and raw per-session stderr
+remain independently bounded and ephemeral. Older failures cannot be recovered
+retroactively by installing this change.
+
+Pi children run in detached process groups on Unix so
 shutdown and protocol failures terminate descendants as well as the direct
 child.
 

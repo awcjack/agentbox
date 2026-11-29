@@ -841,7 +841,7 @@ function safeWrite(stream, object) {
 }
 
 class Session extends EventEmitter {
-  constructor({ id, profileName, profile, resume, resumePath, name, folder, config, postBroker, spawnProcess, signalProcessGroup, now, uuid }) {
+  constructor({ id, profileName, profile, resume, resumePath, name, folder, config, postBroker, spawnProcess, signalProcessGroup, now, uuid, diagnose }) {
     super();
     this.id = id;
     this.profileName = profileName;
@@ -856,6 +856,7 @@ class Session extends EventEmitter {
     this.now = now;
     this.uuid = uuid;
     this.signalProcessGroup = signalProcessGroup;
+    this.diagnosticSink = diagnose;
     this.createdAt = now();
     this.lastActivityAt = this.createdAt;
     this.status = "running";
@@ -948,6 +949,12 @@ class Session extends EventEmitter {
       this.child.stdio[4].end(launch.argumentData);
     }
     this.publish({ type: "supervisor", event: "session_started", sessionId: id });
+    this.diagnose("session_started");
+  }
+
+  diagnose(event, fields = {}) {
+    // The journal applies a strict allowlist; never pass complete protocol records.
+    this.diagnosticSink(event, { ...fields, sessionId: this.id, nativeSessionId: this.nativeSessionId });
   }
 
   metadata(includeStderr = false) {
@@ -1027,6 +1034,18 @@ class Session extends EventEmitter {
 
   onRecord(record) {
     this.agentReady = true;
+    if (["agent_start", "agent_end", "agent_settled", "auto_retry_start", "auto_retry_end", "compaction_start", "compaction_end", "summarization_retry_scheduled", "summarization_retry_attempt_start", "summarization_retry_finished"].includes(record.type)) {
+      this.diagnose(record.type, {
+        attempt: record.attempt, maxAttempts: record.maxAttempts, delayMs: record.delayMs,
+        success: record.success, aborted: record.aborted, willRetry: record.willRetry,
+        reason: record.reason, error: record.errorMessage ?? record.finalError,
+      });
+    }
+    if (record.type === "message_end" && record.message?.role === "assistant"
+      && ["error", "aborted"].includes(record.message.stopReason)) {
+      this.diagnose("assistant_error", { error: record.message.errorMessage,
+        aborted: record.message.stopReason === "aborted", hadError: Boolean(record.message.errorMessage) });
+    }
     if (record.type === "extension_ui_request" && record.method === "setStatus" && record.statusKey === "agentbox-auto") {
       this.autoMode = null;
       try {
@@ -1144,6 +1163,7 @@ class Session extends EventEmitter {
     this.browserChannel?.close();
     this.detachPost?.();
     this.status = "failed";
+    this.diagnose("protocol_error", { hadError: true });
     this.publish({ type: "supervisor", event: "protocol_error", error: error.message });
     this.signal("SIGKILL");
   }
@@ -1164,6 +1184,7 @@ class Session extends EventEmitter {
     this.detachPost?.();
     this.status = this.status === "failed" || error || (code !== 0 && code !== null) ? "failed" : "exited";
     this.exit = { code, signal, error: error?.message ?? null };
+    this.diagnose("child_exit", { code, signal, hadError: Boolean(error) });
     this.publish({ type: "supervisor", event: this.conversationReplacing ? "conversation_source_exited" : "child_exit", ...this.exit });
     for (const pending of this.pending.values()) {
       clearTimeout(pending.timer);
@@ -1206,9 +1227,13 @@ class Session extends EventEmitter {
     const key = String(id);
     if (this.pending.has(key) || this.lateReads.has(key)) throw new HttpError(409, "duplicate_command_id", "RPC command id is already pending");
     const forwarded = generated ? { ...command, id } : command;
+    if (["abort", "abort_retry", "set_auto_retry"].includes(command.type)) {
+      this.diagnose("command_requested", { command: command.type, enabled: command.enabled });
+    }
     this.touch();
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
+        this.diagnose("command_timeout");
         this.pending.delete(key);
         if (READ_COMMANDS.has(command.type)) this.lateReads.set(key, command.type);
         else this.uncertainWrite = true;
@@ -1291,8 +1316,9 @@ class Session extends EventEmitter {
     response.once("error", remove);
   }
 
-  stop() {
+  stop(reason = "unknown") {
     if (this.stopping) return this.stopping;
+    if (!this.exit) this.diagnose("stop_requested", { reason });
     this.stopping = new Promise((resolve) => {
       if (this.exit) return resolve();
       this.status = "stopping";
@@ -1499,6 +1525,10 @@ export function createRuntime(runtimeConfig, dependencies = {}) {
   const spawnProcess = dependencies.spawn;
   if (typeof spawnProcess !== "function") throw new Error("createRuntime requires dependencies.spawn");
   const now = dependencies.now ?? Date.now;
+  // Diagnostics must never change task execution, even if an injected sink fails.
+  const diagnose = (event, fields) => {
+    try { dependencies.diagnostics?.record(event, fields); } catch { /* Best effort only. */ }
+  };
   const postBroker = sandbox.enable ? createPostBroker({
     root: dependencies.postRoot ?? process.env.PI_POST_DIR ?? join(homedir(), ".pi", "agent", "post"),
     profiles: config.profiles, now,
@@ -1789,7 +1819,7 @@ export function createRuntime(runtimeConfig, dependencies = {}) {
             }
           }
           if (shuttingDown) throw new HttpError(503, "shutting_down", "runtime is shutting down");
-          session = new Session({ id, profileName: body.profile, profile, resume: body.resume, resumePath, name: body.name, folder, config, postBroker, spawnProcess, signalProcessGroup, now, uuid });
+          session = new Session({ id, profileName: body.profile, profile, resume: body.resume, resumePath, name: body.name, folder, config, postBroker, spawnProcess, signalProcessGroup, now, uuid, diagnose });
           if (saved?.selection) {
             session.conversationLocked = true;
             preparing.add(session);
@@ -1801,7 +1831,7 @@ export function createRuntime(runtimeConfig, dependencies = {}) {
           }
           sessions.set(id, session);
         } catch (error) {
-          if (session && preparing.has(session)) await session.stop();
+          if (session && preparing.has(session)) await session.stop("startup_failed");
           if (error instanceof HttpError) throw error;
           throw new HttpError(502, "spawn_failed", `failed to start Pi RPC process: ${error.message}`);
         } finally {
@@ -2008,7 +2038,7 @@ export function createRuntime(runtimeConfig, dependencies = {}) {
           if (shuttingDown) throw new HttpError(503, "shutting_down", "runtime is shutting down");
           try {
             child = new Session({ id: body.action === "fork" ? uuid() : session.id, profileName: session.profileName, profile: session.profile,
-              resume: nativeId, resumePath: path, config, postBroker, spawnProcess, signalProcessGroup, now, uuid });
+              resume: nativeId, resumePath: path, config, postBroker, spawnProcess, signalProcessGroup, now, uuid, diagnose });
           } catch { throw new HttpError(502, "spawn_failed", "failed to start conversation child; source is unchanged"); }
           child.conversationLocked = true;
           preparing.add(child);
@@ -2052,7 +2082,7 @@ export function createRuntime(runtimeConfig, dependencies = {}) {
             session.conversationReplacing = true;
             session.publish({ type: "supervisor", event: "conversation_replacing", sessionId: session.id,
               previousNativeSessionId: snapshot.nativeSessionId, nativeSessionId: nativeId });
-            await session.stop();
+            await session.stop("conversation_replaced");
             if (!session.exit) throw new HttpError(502, "stop_failed", "source did not exit; replacement was not activated");
             if (shuttingDown || child.status !== "running" || child.pendingUi.size || child.agentBusy || child.revision !== childRevision) throw new HttpError(409, "conversation_changed", "replacement is no longer ready; original history is retained");
             const startupEvents = child.events.records.map((event) => JSON.parse(event.data));
@@ -2070,7 +2100,7 @@ export function createRuntime(runtimeConfig, dependencies = {}) {
             sessionId: child.id, nativeSessionId: nativeId, previousNativeSessionId: snapshot.nativeSessionId, sourceSessionId: session.id });
           return json(response, 200, { session: child.metadata(), draft });
         } finally {
-          if (child && !committed) await child.stop();
+          if (child && !committed) await child.stop("startup_failed");
           // A child that has not actually exited still owns its native ID and
           // capacity, even if the bounded shutdown wait expired.
           if (!child || committed || child.exit) {
@@ -2093,7 +2123,7 @@ export function createRuntime(runtimeConfig, dependencies = {}) {
       if (!action && request.method === "DELETE") {
         authenticate(request, config, "sessions:delete");
         if (session.conversationLocked) throw new HttpError(409, "conversation_locked", "conversation operation is in progress");
-        await session.stop();
+        await session.stop("explicit_end");
         if (!session.exit) throw new HttpError(502, "stop_failed", "Pi has not exited; session ownership is retained");
         try { await archiveHistory(session.profile, session.nativeSessionId); }
         catch { throw new HttpError(502, "archive_failed", "Pi has stopped, but archiving failed; session ownership is retained so ending can be retried"); }
@@ -2246,7 +2276,7 @@ export function createRuntime(runtimeConfig, dependencies = {}) {
       const activeWork = session.status === "running"
         && (session.agentBusy || session.agentCompacting || session.pendingUi.size > 0 || session.browserPending > 0);
       if (!activeWork && !session.conversationLocked && session.clients.size === 0 && session.pending.size === 0 && session.lastActivityAt < cutoff) {
-        session.stop().then(() => {
+        session.stop("idle_cleanup").then(() => {
           if (session.exit && sessions.get(id) === session && !session.conversationLocked) sessions.delete(id);
         }).catch(() => {});
       }
@@ -2281,7 +2311,7 @@ export function createRuntime(runtimeConfig, dependencies = {}) {
       const closeServer = server.listening
         ? new Promise((resolve) => server.close(resolve))
         : Promise.resolve();
-      await Promise.allSettled([...sessions.values(), ...preparing].map((session) => session.stop()));
+      await Promise.allSettled([...sessions.values(), ...preparing].map((session) => session.stop("runtime_shutdown")));
       await closeServer;
       postBroker?.close();
       clearTimeout(forceClose);
