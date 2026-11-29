@@ -17,6 +17,14 @@ test("inline child cards preserve ordering, keys, states, and safe output", () =
     const call = { name: "task", arguments: { jobs: [{ role: "scout", prompt: "first" }, { role: "scout", prompt: "second" }] } };
     const requested = renderSubagents(call, undefined, "parent-tool");
     assert.match(text(requested), /requested/);
+    for (const parent of [{ role: "assistant", stopReason: "error", errorMessage: "WebSocket closed 1012" }, { role: "assistant", stopReason: "aborted" }]) {
+      const stopped = renderSubagents(call, undefined, "parent-tool", { parent });
+      assert.match(text(stopped), /Not started/);
+      assert.doesNotMatch(text(stopped), /requested|running/);
+      assert.deepEqual(stopped.children.slice(1).map(card => card.dataset.detailKey), requested.children.slice(1).map(card => card.dataset.detailKey));
+      assert.match(text(renderSubagents(call, { running: true }, "live", { parent })), /running/);
+      assert.match(text(renderSubagents(call, { details: { jobs: [{ role: "scout", status: "completed", output: "done" }] } }, "done", { parent })), /completed/);
+    }
     const jobs = [
       { role: "scout", prompt: "first", status: "running", taskId: "child-a", steps: 1 },
       { role: "scout", prompt: "second", status: "completed", taskId: "child-b", output: "<script>evil</script>", resumed: true, stderr: "diagnostic", outputTruncated: true },

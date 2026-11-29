@@ -1,7 +1,8 @@
 import { element, renderMarkdown } from "./markdown.mjs";
+import { toolState } from "./tool-display.mjs";
 
 // Return null for other tools or unstructured errors so the generic renderer can handle them.
-export function renderSubagents(call, result, key, { onOpen } = {}) {
+export function renderSubagents(call, result, key, { onOpen, parent } = {}) {
   if ((call.name || result?.toolName) !== "task") return null;
   let args = call.arguments ?? result?.args;
   if (typeof args === "string") {
@@ -16,7 +17,7 @@ export function renderSubagents(call, result, key, { onOpen } = {}) {
       if (result && !result.running) return null;
       jobs = args?.jobs ?? (args?.role ? [args] : null);
       if (!validJobs(jobs)) return null;
-      jobs = jobs.map((job) => ({ ...job, taskId: job.resume, resumed: Boolean(job.resume), status: result?.running ? "running" : "requested" }));
+      jobs = jobs.map((job) => ({ ...job, taskId: job.resume, resumed: Boolean(job.resume), status: toolState(result, parent) }));
     }
   }
   const root = element("section", "subagents");

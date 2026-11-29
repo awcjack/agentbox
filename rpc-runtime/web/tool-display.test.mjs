@@ -1,6 +1,18 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { toolPreview, canGroupActions } from "./tool-display.mjs";
+import { toolPreview, canGroupActions, toolState } from "./tool-display.mjs";
+
+test("interrupted assistant calls are not started unless execution evidence exists", () => {
+  for (const parent of [{ role: "assistant", stopReason: "error" }, { role: "assistant", stopReason: "aborted" }, { role: "assistant", errorMessage: "WebSocket closed 1012" }]) {
+    assert.equal(toolState(undefined, parent), "Not started");
+    assert.equal(toolState({ running: true }, parent), "running");
+    assert.equal(toolState({ content: "done" }, parent), "complete");
+    assert.equal(toolState({ isError: true }, parent), "error");
+  }
+  for (const parent of [undefined, { role: "assistant", stopReason: "pending" }, { role: "assistant", stopReason: "toolUse" }]) {
+    assert.equal(toolState(undefined, parent), "requested");
+  }
+});
 
 test("collapsed tools summarize commands, file paths, searches and URLs", () => {
   for (const [name, args, expected] of [

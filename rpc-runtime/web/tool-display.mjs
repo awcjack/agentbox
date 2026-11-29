@@ -1,3 +1,10 @@
+// A generated call is not proof of execution. Results/live execution win over
+// an interrupted parent; ordinary pending calls keep their existing label.
+export function toolState(result, parent) {
+  if (result) return result.running ? "running" : result.isError ? "error" : "complete";
+  return parent?.role === "assistant" && (parent.errorMessage || ["error", "aborted"].includes(parent.stopReason)) ? "Not started" : "requested";
+}
+
 // Compact display only: full arguments/results remain in the expandable row.
 export function toolPreview(call, result) {
   let args = call.arguments ?? result?.args;

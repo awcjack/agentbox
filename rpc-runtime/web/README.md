@@ -13,6 +13,24 @@ restrictive CSP; the server should also send `frame-ancestors 'none'` and
 `Cache-Control: no-store` for HTML. Keep the runtime's origin allowlist aligned
 with the browser's actual origin. Use HTTPS or a trusted private VPN.
 
+## Retry and interrupted-tool status
+
+Provider retry events have a separate live status: **Retrying 1/3**, recovery,
+cancellation, or final failure. **Retries exhausted** requires an observed final
+attempt matching the retry budget and the same error Pi previously scheduled for
+retry; missing evidence or a different final error stays a neutral retry failure.
+These are display-only event observations: no requests are replayed or extra RPC
+writes issued. Reconnecting clears retry status because snapshots do not include
+retry history; absence of a status is not evidence of recovery.
+
+Tool calls in errored/aborted assistant responses without execution evidence show
+**Not started** (including task cards). Live execution and actual results retain
+their own status, and ordinary pending calls still show **requested**.
+
+Focused verification: from `rpc-runtime/`, run `node --test web/*.test.mjs`
+with Node 22. Retry-state tests cover event handling and reconnect reset; tool
+rendering tests cover interrupted parents, pending calls, and execution precedence.
+
 ## Features
 
 - Responsive chat workspace with profile filtering, named sessions, and

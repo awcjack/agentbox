@@ -4,7 +4,8 @@ import { renderSubagents } from "./subagents.mjs";
 import { mountSubagentViewer } from "./subagent-viewer.mjs";
 import { compareArchivedSessions, resolveRecentEntries, initSidebarResize, sessionActivitySymbol, sessionFolderKey, normalizeFolder, readSessionFolders, saveSessionFolders, readPinnedFolders, savePinnedFolders, pinnedFoldersForProfile, initSessionDragDrop, folderOpenKey, isFolderOpen, partitionFolderEntries, partitionProjectEntries } from "./sidebar.mjs";
 import { attentionTitle, createAttentionTracker } from "./attention.mjs";
-import { canGroupActions, toolPreview } from "./tool-display.mjs";
+import { canGroupActions, toolPreview, toolState } from "./tool-display.mjs";
+import { retryState, retryLabel } from "./retry-state.mjs";
 import { accumulateChange, changesFromTool, createChangeAccumulator, formatDiffCount, summarizeFileChanges } from "./file-changes.mjs";
 import { findFilePreview, isMarkdownPath, pathBreadcrumb } from "./context-pane.mjs";
 import { archiveCommand, bangCommand, downloadCommand, commandQuery, commandSuggestions, fastModeControl } from "./commands.mjs";
@@ -1277,9 +1278,9 @@ function openSubagentPane(ctx, job) {
   });
 }
 
-function renderTool(call, result, key) {
+function renderTool(call, result, key, parent) {
   const ctx = current;
-  const subagents = renderSubagents(call, result, key, { onOpen: (job) => openSubagentPane(ctx, job) });
+  const subagents = renderSubagents(call, result, key, { onOpen: (job) => openSubagentPane(ctx, job), parent });
   if (subagents) return subagents;
   const detail = element("details", `tool-detail${result?.isError ? " error" : ""}`);
   detail.dataset.detailKey = `tool:${key}`;
@@ -1287,7 +1288,7 @@ function renderTool(call, result, key) {
   summary.append(element("span", "tool-name", call.name || result?.toolName || "Tool"));
   const preview = toolPreview(call, result);
   if (preview) summary.append(element("span", "tool-preview", preview));
-  summary.append(element("span", "tool-state", result ? result.running ? "running" : result.isError ? "error" : "complete" : "requested"));
+  summary.append(element("span", "tool-state", toolState(result, parent)));
   detail.append(summary);
   if (call.arguments !== undefined) detail.append(element("div", "tool-label", "INPUT"), element("pre", "", typeof call.arguments === "string" ? call.arguments : JSON.stringify(call.arguments, null, 2)));
   if (result) {
@@ -1388,6 +1389,10 @@ function patchTranscript(parent, next) {
 let transcriptContext = null;
 function renderMessages() {
   const ctx = current, root = $("messages");
+  const retry = $("retry-status");
+  retry.textContent = retryLabel(ctx?.retry);
+  retry.hidden = !retry.textContent;
+  retry.classList.toggle("error", ["failed", "exhausted"].includes(ctx?.retry?.phase));
   const contextChanged = transcriptContext !== ctx;
   if (contextChanged) { root.replaceChildren(); transcriptContext = ctx; }
   const next = document.createElement("div");
@@ -1433,7 +1438,7 @@ function renderMessages() {
         shown.add(block.id);
         const result = results.get(block.id);
         for (const change of changesFromTool(block, result)) accumulateChange(turnChanges, change);
-        body.append(renderTool(block, result, block.id));
+        body.append(renderTool(block, result, block.id, message));
       } else renderContent(body, [block], message.role === "assistant" ? {
         onFilePreview: (filePath) => downloadWorkspaceFile(ctx, filePath, { preview: true }),
       } : undefined);
@@ -1713,6 +1718,10 @@ function handleEvent(ctx, frame) {
   try { event = JSON.parse(frame.data); } catch { throw new ApiError("The event stream contained invalid JSON."); }
   if (!event || typeof event !== "object") throw new ApiError("The event stream contained an invalid event.");
   const type = event.type;
+  if (["auto_retry_start", "auto_retry_end", "message_start", "message_end", "agent_settled"].includes(type)) {
+    ctx.retry = retryState(ctx.retry, event);
+    scheduleRender();
+  }
   if (type === "message_start" || type === "message_update") {
     ctx.partial = updatePartial(ctx.partial, event);
     ctx.state.isStreaming = true; ctx.stateRevision++;
@@ -1772,10 +1781,10 @@ function handleEvent(ctx, frame) {
     if (["set_model", "cycle_model"].includes(event.command)) ctx.thinkingCatalog = null;
     if (["bash", "abort_bash"].includes(event.command)) ctx.bash = null;
     updateControls(); requestRefresh(ctx);
-  } else if (["extension_error", "auto_retry_start"].includes(type)) {
-    showNotice(event.error || event.errorMessage || "The agent is retrying a provider request.", true);
-  } else if (type === "auto_retry_end" && event.success === false) {
-    showNotice(event.finalError || "The provider request failed.", true); requestRefresh(ctx);
+  } else if (type === "extension_error") {
+    showNotice(event.error || event.errorMessage || "An extension failed.", true);
+  } else if (type === "auto_retry_end") {
+    requestRefresh(ctx);
   } else if (type?.includes("compaction")) requestRefresh(ctx);
 }
 
@@ -1784,6 +1793,9 @@ async function runSession(ctx) {
   while (active(ctx)) {
     clearTimeout(ctx.refreshTimer); ctx.refreshTimer = null;
     cancelModels(ctx);
+    // Snapshots do not include retry history. Do not carry live retry claims
+    // across a reconnect cursor that may skip the corresponding end event.
+    ctx.retry = null; scheduleRender();
     ctx.connecting = true; ctx.online = false; ctx.ready = false; ctx.partial = null; ctx.bash = null; ctx.tools.clear();
     setNetwork("reconnecting", failures ? "Reconnecting" : "Connecting"); updateControls();
     try {

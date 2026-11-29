@@ -4,12 +4,12 @@ import test from "node:test";
 import vm from "node:vm";
 import { element, imageSource, renderMarkdown } from "./markdown.mjs";
 import { renderSubagents } from "./subagents.mjs";
-import { toolPreview } from "./tool-display.mjs";
+import { toolPreview, toolState } from "./tool-display.mjs";
 
 // Exercise the existing generic app renderer, not a browser-specific frontend.
 const source = readFileSync(new URL("./app.mjs", import.meta.url), "utf8");
 function renderer() {
-  const sandbox = { element, imageSource, renderMarkdown, renderSubagents, toolPreview, current: null };
+  const sandbox = { element, imageSource, renderMarkdown, renderSubagents, toolPreview, toolState, current: null };
   vm.createContext(sandbox);
   vm.runInContext(
     source.slice(source.indexOf("function renderContent("), source.indexOf("function rememberRecent("))

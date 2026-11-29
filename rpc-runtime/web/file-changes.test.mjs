@@ -171,7 +171,7 @@ test("transcript and live result accumulation count the same bulk call only once
   for (const hasTranscript of [true, false]) {
     const turnChanges = createChangeAccumulator();
     const sandbox = { changesFromTool, accumulateChange, turnChanges,
-      block: { id: "batch", name: "bulk_write", arguments: args },
+      block: { id: "batch", name: "bulk_write", arguments: args }, message: { role: "assistant" },
       results: new Map([["batch", result]]), shown: new Set(),
       body: { append() {} }, next: { append() {} }, renderTool() {} };
     vm.createContext(sandbox);
