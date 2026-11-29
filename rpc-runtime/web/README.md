@@ -67,6 +67,11 @@ rendering tests cover interrupted parents, pending calls, and execution preceden
 
 ## Features
 
+Settings opens the full modal without sending a prompt or posting a defaults-status
+notification. The Default model section shows the saved global model and thinking
+level (not the current session's values). Model/default-auto saves, subagent controls,
+sidebar preferences and model visibility remain available in the modal.
+
 - Responsive chat workspace with profile filtering, named sessions, and
   persisted-history resume. At 1000px and below, **Actions** contains the session
   controls, including Browser, Open file, Export JSON, and End & archive. At

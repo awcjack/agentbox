@@ -34,7 +34,7 @@ function conversationSnapshot(session) {
 }
 let tick = Date.now(), directoryBrowseCalls = 0;
 const json = (response, status, value) => { response.writeHead(status, { "Content-Type": "application/json", "Cache-Control": "no-store" }); response.end(JSON.stringify(value)); };
-const meta = (session) => ({ id: session.id, name: session.name, nativeSessionId: session.nativeSessionId, folder: serverFolders.get(session.nativeSessionId), conversationReplacing: Boolean(session.conversationReplacing), profile: "default", cwd: "/workspace/project", status: "running", activity: session.pendingUi.some((item) => ["confirm", "select"].includes(item.method)) ? "waiting_action" : session.pendingUi.length ? "waiting_reply" : session.streaming ? "running" : "idle", latestEventId: session.cursor, settledEventId: session.settledEventId ?? null, fastMode: session.fastMode === undefined ? { available: true, enabled: false } : session.fastMode, autoMode: session.autoMode === undefined ? { available: true, enabled: false } : session.autoMode, pendingUi: session.pendingUi, createdAt: session.modifiedAt, lastActivityAt: session.modifiedAt });
+const meta = (session) => ({ defaultModel: { scope: "global", model: session.defaultModel || models[1], thinkingLevel: "high" }, id: session.id, name: session.name, nativeSessionId: session.nativeSessionId, folder: serverFolders.get(session.nativeSessionId), conversationReplacing: Boolean(session.conversationReplacing), profile: "default", cwd: "/workspace/project", status: "running", activity: session.pendingUi.some((item) => ["confirm", "select"].includes(item.method)) ? "waiting_action" : session.pendingUi.length ? "waiting_reply" : session.streaming ? "running" : "idle", latestEventId: session.cursor, settledEventId: session.settledEventId ?? null, fastMode: session.fastMode === undefined ? { available: true, enabled: false } : session.fastMode, autoMode: session.autoMode === undefined ? { available: true, enabled: false } : session.autoMode, pendingUi: session.pendingUi, createdAt: session.modifiedAt, lastActivityAt: session.modifiedAt });
 function emit(session, event) {
   const frame = `id: ${++session.cursor}\nevent: pi\ndata: ${JSON.stringify(event)}\n\n`;
   session.events.push({ id: session.cursor, frame });
@@ -1085,7 +1085,13 @@ try {
       session.fastMode = { available: true, enabled: false };
       emit(session, { type: "extension_ui_request", method: "setStatus", statusKey: "agentbox-fast", statusText: JSON.stringify(session.fastMode) });
       await until(() => page.locator("#fast-mode").isEnabled(), "fast support restored");
+      const defaultsOnOpen = calls.filter((call) => call.command?.message?.startsWith("/agentbox-defaults")).length;
       await openSettings();
+      await until(() => page.locator("#save-default-model").isEnabled(), "settings ready without a defaults prompt");
+      assert.equal(await page.locator("#settings-dialog").isVisible(), true);
+      assert.equal(calls.filter((call) => call.command?.message?.startsWith("/agentbox-defaults")).length, defaultsOnOpen);
+      assert.equal(await page.locator("#settings-default-model").textContent(), "Saved default: fixture/pi-reasoning · Thinking: high");
+      assert.equal(await page.locator("#default-model").inputValue(), "fixture/pi-reasoning");
       assert.equal(await page.locator("#settings-dialog #fast-mode").count(), 0);
       const rows = page.locator("#model-visibility-list label");
       await rows.filter({ hasText: "Pi Reasoning" }).locator("input").uncheck();

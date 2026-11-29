@@ -72,8 +72,10 @@ Open **Settings** in the session sidebar (the sessions drawer on mobile) with an
 idle, writable session selected. The dialog uses the policy extension's existing
 `/agentbox-defaults` command; it never writes settings files itself:
 
-- The dialog displays the **saved global default model** separately from the
-  current session model. Unknown metadata is not treated as an unset default.
+- Opening Settings shows the full dialog without sending a defaults command or
+  posting a status notification. The Default model section displays the **saved
+  global default model and thinking level**, separately from the current session
+  model. Unknown metadata is not treated as an unset default.
 - **Save selected default model** sends `model <provider>/<id>` from the model
   picker, without changing the current session. **Use current model as default**
   remains available and sends `model current`.
@@ -81,8 +83,8 @@ idle, writable session selected. The dialog uses the policy extension's existing
   explicit confirmation, shown in the normal agent-request UI after the dialog
   closes. Cancelling or declining does not enable the default.
 - **Show saved defaults** sends `status`; the extension reports saved values in
-  the session notification and refreshes the saved-model display without closing
-  Settings. The dialog's auto selector is a proposed value, not
+  the session notification after closing Settings, and refreshes the saved-model
+  metadata for the next open. The dialog's auto selector is a proposed value, not
   an indication of the saved default. RPC acceptance alone is not proof of saving.
 
 These defaults are global across projects sharing the Pi agent directory, not

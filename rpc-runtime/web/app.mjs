@@ -195,8 +195,7 @@ function updateControls() {
       for (const id of ["save-default-model", "save-selected-default-model", "default-model", "save-default-auto", "show-defaults", "default-auto"]) $(id).disabled = disabled;
       $("save-default-model").disabled ||= !ctx.state.model;
       $("save-selected-default-model").disabled ||= !$("default-model").value;
-      const saved = ctx.meta.defaultModel;
-      $("settings-default-model").textContent = saved ? `Saved global default: ${saved.model ? `${saved.model.provider}/${saved.model.id}` : "unset (Pi chooses)"}` : "Saved global default: unknown; use Show saved defaults to refresh.";
+      renderDefaultModelStatus(ctx);
       const subagentsSupported = ctx.commands?.some((command) => command.name === "agentbox-subagents");
       for (const id of ["subagent-cap", "save-subagent-cap", "reset-subagent-cap", "show-subagent-cap"]) $(id).disabled = !subagentsSupported || !canChangeConversation(ctx) || ctx.record.settingsBusy;
       $("subagent-help").textContent = ctx.commandLoading ? "Checking command support..." : subagentsSupported ? "Status and results appear in session notifications. No chat draft or attachments are sent." : ctx.commandError || "This Pi process does not register /agentbox-subagents. Start a new session with the updated extension. Nothing will be sent to the model.";
@@ -2331,6 +2330,12 @@ function openNew({ folder, profile } = {}) {
   $("new-name").focus();
 }
 
+function renderDefaultModelStatus(ctx) {
+  const saved = ctx.meta.defaultModel;
+  const model = saved ? saved.model ? `${saved.model.provider}/${saved.model.id}` : "unset (Pi chooses)" : "unknown";
+  const thinking = saved?.thinkingLevel === null ? "unset (Pi chooses)" : saved?.thinkingLevel ?? "unknown";
+  $("settings-default-model").textContent = `Saved default: ${model} · Thinking: ${thinking}`;
+}
 function renderDefaultModels(ctx) {
   const root = $("default-model"), previous = root.value;
   root.replaceChildren(element("option", "", "Select a model"));
@@ -2356,10 +2361,8 @@ $("settings").addEventListener("click", async () => {
   renderModelVisibility(ctx);
   renderDefaultModels(ctx);
   $("settings-dialog").showModal();
-  const target = settingsTarget;
   updateControls();
   if (ctx.commands === undefined && !ctx.commandLoading) await loadCommands(ctx);
-  if (settingsTarget === target) await runSettingsCommand("agentbox-defaults", "status", target);
 });
 $("hide-profile-section").addEventListener("change", () => {
   hideProfile = $("hide-profile-section").checked;
@@ -2392,7 +2395,7 @@ async function runSettingsCommand(command, args = "", target = settingsTarget) {
   // Share the prompt lock without touching the composer draft. Close the modal
   // before dispatch so extension select/confirm requests remain accessible.
   ctx.record.settingsBusy = true; ctx.record.sending = true;
-  if (!(command === "agentbox-defaults" && args === "status")) $("settings-dialog").close();
+  $("settings-dialog").close();
   updateControls();
   try {
     await rpc(ctx, { type: "prompt", message: `/${command}${args ? ` ${args}` : ""}` }, true, target.nativeId);

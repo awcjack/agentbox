@@ -113,10 +113,10 @@
     <div class="dialog-body">
       <div class="dialog-heading"><span class="dialog-eyebrow">PI SETTINGS</span><button id="close-settings" class="icon-button" type="button" aria-label="Close settings">&times;</button></div>
       <h2 id="settings-title">Settings</h2>
-      <p>Defaults apply to future fresh sessions. The current session's model and auto mode are unchanged. Resumed sessions keep their own state.</p>
-      <p id="settings-model"></p>
+      <h3>Default model</h3>
       <p id="settings-default-model" role="status"></p>
-      <p class="field-note">Saved globally for this Pi agent, across projects. Not a project-specific setting.</p>
+      <p id="settings-model" class="field-note"></p>
+      <p class="field-note">Global defaults for future fresh sessions, across projects. Current and resumed sessions keep their own settings.</p>
       <label for="default-model">Default model for future fresh sessions</label>
       <select id="default-model"></select>
       <button id="save-selected-default-model" class="primary-button" type="button">Save selected default model</button>
