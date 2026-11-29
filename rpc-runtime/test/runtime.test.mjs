@@ -674,6 +674,14 @@ test("saved global default model metadata distinguishes unknown, unset, and sele
     status(JSON.stringify({ scope: "global", model }));
     assert.deepEqual((await metadata()).defaultModel, { scope: "global", model });
   }
+  for (const thinkingLevel of [null, "off", "minimal", "low", "medium", "high", "xhigh", "max"]) {
+    status(JSON.stringify({ scope: "global", model: null, thinkingLevel }));
+    assert.deepEqual((await metadata()).defaultModel, { scope: "global", model: null, thinkingLevel });
+  }
+  for (const thinkingLevel of ["invalid", 42, {}, ["high"]]) {
+    status(JSON.stringify({ scope: "global", model: null, thinkingLevel }));
+    assert.deepEqual((await metadata()).defaultModel, { scope: "global", model: null });
+  }
   for (const value of ["broken", '{}', '{"scope":"project","model":null}', '{"scope":"global","model":{"provider":1,"id":"x"}}']) {
     status(value);
     assert.equal((await metadata()).defaultModel, null);

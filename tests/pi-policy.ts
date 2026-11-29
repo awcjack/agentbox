@@ -889,7 +889,7 @@ toggleContext.ui = { setStatus: (key: string, value: string) => {
   }
 }, notify: () => {}, select: async () => { togglePrompts++; return "Allow once" } }
 await toggled.lifecycle("session_start", toggleContext)
-assert.deepEqual(defaultStatuses, [{ scope: "global", model: null }])
+assert.deepEqual(defaultStatuses, [{ scope: "global", model: null, thinkingLevel: null }])
 assert.deepEqual(statuses.at(-1), { available: true, enabled: false })
 assert.equal(await call(toggled.toolCall, "read", { path: "README.md" }, toggleContext), undefined)
 assert.equal(toggleModels, 0); assert.equal(togglePrompts, 1)

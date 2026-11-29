@@ -1069,6 +1069,9 @@ class Session extends EventEmitter {
         const value = JSON.parse(record.statusText);
         if (value?.scope === "global" && (value.model === null || (typeof value.model?.provider === "string" && typeof value.model?.id === "string"))) {
           this.defaultModel = { scope: "global", model: value.model === null ? null : { provider: value.model.provider, id: value.model.id } };
+          if (value.thinkingLevel === null || ["off", "minimal", "low", "medium", "high", "xhigh", "max"].includes(value.thinkingLevel)) {
+            this.defaultModel.thinkingLevel = value.thinkingLevel;
+          }
         }
       } catch { /* Missing or malformed status is unknown, not unset. */ }
     }

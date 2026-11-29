@@ -176,19 +176,27 @@ assert.deepEqual(unavailable.settings.agentboxDefaultModel, { provider: "missing
 const direct = harness(false)
 direct.ctx.mode = "rpc"
 await direct.start("resume")
-assert.deepEqual(JSON.parse(direct.statuses.get("agentbox-default-model")!), { scope: "global", model: null })
+assert.deepEqual(JSON.parse(direct.statuses.get("agentbox-default-model")!), { scope: "global", model: null, thinkingLevel: null })
+direct.settings.defaultThinkingLevel = "high"
 await direct.command("model codex-work/Org/TargetModel")
 assert.deepEqual(direct.settings.agentboxDefaultModel, { provider: "codex-work", model: "Org/TargetModel" })
 assert.deepEqual(direct.selected, [])
 assert.equal(direct.ctx.model.provider, "example")
 assert.deepEqual(JSON.parse(direct.statuses.get("agentbox-default-model")!), {
-  scope: "global", model: { provider: "codex-work", id: "Org/TargetModel" },
+  scope: "global", model: { provider: "codex-work", id: "Org/TargetModel" }, thinkingLevel: "high",
 })
 direct.ctx.modelRegistry.find = () => undefined
 await direct.command("model missing/model")
 assert.equal(direct.writes(), 1)
 await direct.start("resume")
 assert.deepEqual(JSON.parse(direct.statuses.get("agentbox-default-model")!).model, { provider: "codex-work", id: "Org/TargetModel" })
+
+for (const thinkingLevel of ["off", "minimal", "low", "medium", "high", "xhigh", "max", undefined, "invalid", 42]) {
+  direct.settings.defaultThinkingLevel = thinkingLevel
+  await direct.command("status")
+  assert.equal(JSON.parse(direct.statuses.get("agentbox-default-model")!).thinkingLevel,
+    typeof thinkingLevel === "string" && thinkingLevel !== "invalid" ? thinkingLevel : null)
+}
 
 // Integration against the installed Pi package; no global user files touched.
 if (process.argv[2]) {

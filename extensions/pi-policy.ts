@@ -926,6 +926,8 @@ export function createPiPolicyExtension(dependencies: PiPolicyDependencies = {})
       const model = saved?.model ?? settings.defaultModel
       if (ctx.mode === "rpc") ctx.ui.setStatus("agentbox-default-model", JSON.stringify({
         scope: "global", model: typeof provider === "string" && typeof model === "string" ? { provider, id: model } : null,
+        thinkingLevel: ["off", "minimal", "low", "medium", "high", "xhigh", "max"].includes(settings.defaultThinkingLevel as string)
+          ? settings.defaultThinkingLevel : null,
       }))
     }
     pi.registerCommand("agentbox-defaults", {

@@ -16,7 +16,7 @@ test("saved default survives live selections and restores in new web sessions", 
   await mkdir(sessionDir);
   t.after(() => rm(root, { recursive: true, force: true }));
   const settingsPath = join(agentDir, "settings.json");
-  await writeFile(settingsPath, JSON.stringify({ defaultProvider: "openai", defaultModel: "gpt-4o-mini", theme: "light" }));
+  await writeFile(settingsPath, JSON.stringify({ defaultProvider: "openai", defaultModel: "gpt-4o-mini", defaultThinkingLevel: "high", theme: "light" }));
   // Auto availability must not gate model defaults.
   const policy = join(root, "policy.json");
   await writeFile(policy, JSON.stringify({ version: 1, defaultDecision: "ask", rules: [], auto: { enable: false } }));
@@ -62,7 +62,7 @@ test("saved default survives live selections and restores in new web sessions", 
   assert.deepEqual(await model(first), temporary);
   assert.deepEqual(JSON.parse(await readFile(settingsPath)).agentboxDefaultModel, saved);
   const metadata = (await request(`/v1/sessions/${first.id}`)).session;
-  assert.deepEqual(metadata.defaultModel, { scope: "global", model: { provider: saved.provider, id: saved.model } });
+  assert.deepEqual(metadata.defaultModel, { scope: "global", model: { provider: saved.provider, id: saved.model }, thinkingLevel: "high" });
   await rpc(first, { type: "set_model", provider: saved.provider, modelId: saved.model });
   // Exactly the command sent by web Settings / Save current model.
   await rpc(first, { type: "prompt", message: "/agentbox-defaults model current" });
