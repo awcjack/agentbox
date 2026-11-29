@@ -14,6 +14,8 @@ import { readAttachments, attachmentMessage, uploadAttachments, initComposerFile
 import { sessionTitle } from "./session-title.mjs";
 import { modelKey, readHiddenModels, saveHiddenModels, visibleModels } from "./model-visibility.mjs";
 import { readRememberedToken, saveRememberedToken, clearRememberedToken } from "./auth-storage.mjs";
+import { readTabs, saveTabs, clearTabs } from "./tab-storage.mjs";
+import { isConnectionInterruption, waitForReconnect } from "./connection.mjs";
 import { mountBrowserPanel } from "./browser-panel.mjs";
 import { fetchDownload, saveDownload } from "./downloads.mjs";
 import { createFilePreview, isMediaPreviewPath } from "./file-preview.mjs";
@@ -22,6 +24,9 @@ import { canNavigatePromptHistory, createPromptHistory } from "./prompt-history.
 
 let preferenceStorage;
 try { preferenceStorage = window.localStorage; } catch { /* Browser storage may be blocked. */ }
+let tabStorage;
+try { tabStorage = window.sessionStorage; } catch { /* Browser storage may be blocked. */ }
+let pendingTabs = readTabs(tabStorage);
 const hiddenModels = readHiddenModels(preferenceStorage);
 const sessionFolders = new Map();
 const legacyFolders = readSessionFolders(preferenceStorage);
@@ -848,11 +853,13 @@ function scheduleSessionPoll() {
           await refreshSessions({ sessionSnapshot: nextSessions });
         } else {
           sessions = nextSessions;
+          if (!current) setNetwork("online", "Connected");
           renderSessions();
         }
       }
     } catch (error) {
       if (ownEpoch === epoch && error.status === 401) report(error);
+      else if (ownEpoch === epoch && !current && isConnectionInterruption(error)) setNetwork("reconnecting", navigator.onLine ? "Reconnecting" : "Offline");
     } finally { if (ownEpoch === epoch) scheduleSessionPoll(); }
   }, 1500);
 }
@@ -1826,17 +1833,14 @@ async function runSession(ctx) {
       if ([401, 403, 404, 409, 413].includes(error.status)) {
         ctx.online = false; report(error, ctx); setNetwork("", "Access unavailable"); updateControls(); return;
       }
-      if (!ctx.reset && error.name !== "AbortError") showNotice(`${error.message || "The connection was interrupted."} Reconnecting without resending prompts.`, true);
+      if (!ctx.reset && error.name !== "AbortError") showNotice(`${error.message || "The connection was interrupted."} Check your secure network/VPN. Reconnecting without resending prompts.`, true);
     } finally { ctx.connecting = false; }
     if (!active(ctx)) return;
     ctx.online = false; updateControls();
     if (ctx.reset) { ctx.reset = false; continue; }
     setNetwork("reconnecting", navigator.onLine ? "Reconnecting" : "Offline");
     const delay = Math.min(15_000, 750 * 2 ** Math.min(failures++, 5));
-    await new Promise((resolve) => {
-      const done = () => { clearTimeout(timer); ctx.controller.signal.removeEventListener("abort", done); resolve(); };
-      const timer = setTimeout(done, delay); ctx.controller.signal.addEventListener("abort", done, { once: true });
-    });
+    await waitForReconnect(delay, ctx.controller.signal).catch(() => {});
   }
 }
 function conversationActionButton(ctx, message, action, grouped = false) {
@@ -2010,6 +2014,7 @@ $("conversation-action-form").addEventListener("submit", async (event) => {
 $("close-copy").addEventListener("click", () => $("copy-dialog").close());
 function renderTabs() {
   openTabs = openTabs.filter((id) => sessions.some((session) => session.id === id));
+  if (token && !pendingTabs) saveTabs(tabStorage, openTabs, current?.id || null);
   const root = $("session-tabs");
   const signature = JSON.stringify([current?.id, openTabs.map((id) => {
     const meta = sessions.find((session) => session.id === id);
@@ -2652,7 +2657,8 @@ async function attachImages(files) {
   finally { ctx.record.readingImages = false; if (current?.record === ctx.record) updateControls(); }
 }
 
-function logout(message = "", { clearRemembered = true } = {}) {
+function logout(message = "", { clearRemembered = true, clearNavigation = true } = {}) {
+  if (clearNavigation) { clearTabs(tabStorage); pendingTabs = null; }
   closeContextPane(); // Release with the old credential/identity before clearing auth.
   epoch++; selection++; listVersion++;
   token = ""; auth.abort(); auth = new AbortController();
@@ -2693,7 +2699,21 @@ async function connectWithToken(nextToken, { remember = false } = {}) {
   token = value;
   const ownEpoch = ++epoch; $("login-submit").disabled = true; $("login-error").hidden = true;
   try {
-    const result = await api.request("/v1/sessions", { signal: auth.signal });
+    let result, failures = 0;
+    while (ownEpoch === epoch) {
+      try {
+        result = await api.request("/v1/sessions", { signal: auth.signal });
+        break;
+      } catch (error) {
+        if (ownEpoch !== epoch) return;
+        if (!isConnectionInterruption(error)) throw error;
+        // VPN/private-network reachability is not a rejected credential.
+        setNetwork("reconnecting", navigator.onLine ? "Reconnecting" : "Offline");
+        $("login-error").textContent = "Cannot reach the runtime. Reconnect your secure network/VPN; retrying automatically.";
+        $("login-error").hidden = false;
+        await waitForReconnect(Math.min(15_000, 750 * 2 ** Math.min(failures++, 5)), auth.signal);
+      }
+    }
     if (ownEpoch !== epoch) return;
     sessions = result.sessions || [];
     const version = listVersion;
@@ -2701,8 +2721,15 @@ async function connectWithToken(nextToken, { remember = false } = {}) {
     if (ownEpoch !== epoch) return;
     if (remember) saveRememberedToken(preferenceStorage, token);
     else clearRememberedToken(preferenceStorage);
-    $("login-dialog").close(); setNetwork("online", "Connected"); updateControls(); renderSessions(); refreshFolders(true); refreshSessions(); scheduleSessionPoll();
-  } catch (error) { if (ownEpoch === epoch) logout(error.message); }
+    const restored = pendingTabs;
+    pendingTabs = null;
+    if (restored) openTabs = restored.ids.filter((id) => sessions.some((session) => session.id === id));
+    $("login-dialog").close(); setNetwork("online", "Connected"); updateControls(); renderSessions();
+    const selected = sessions.find((session) => session.id === restored?.selected && openTabs.includes(session.id))
+      || sessions.find((session) => session.id === openTabs[0]);
+    if (selected) activate(selected);
+    refreshFolders(true); refreshSessions(); scheduleSessionPoll();
+  } catch (error) { if (ownEpoch === epoch) logout(error.message, { clearRemembered: error.status === 401, clearNavigation: error.status === 401 }); }
   finally { if (ownEpoch === epoch) $("login-submit").disabled = false; }
 }
 $("login-form").addEventListener("submit", (event) => {
@@ -2809,14 +2836,35 @@ document.addEventListener("keydown", (event) => {
   }
   if (event.key.toLowerCase() === "n" && !event.ctrlKey && !event.altKey && !event.metaKey && !event.target.closest("input, textarea, select, [contenteditable], dialog")) openNew();
 });
-window.addEventListener("focus", () => renderSessions());
+let lastRecovery = 0;
+function recoverConnection() {
+  if (!token || $("login-dialog").open || document.hidden) return;
+  // Mobile resume can deliver pageshow, visibilitychange and online together.
+  if (current && active(current) && Date.now() - lastRecovery < 1000) return;
+  lastRecovery = Date.now();
+  if (current) activate(current.meta, { reconnect: true });
+  refreshSessions(); refreshFolders(true); scheduleSessionPoll();
+}
+window.addEventListener("focus", () => { renderSessions(); if (current && (!current.online || !active(current))) recoverConnection(); });
 document.addEventListener("visibilitychange", () => {
   browserPanel?.setVisible(!document.hidden);
+  if (!document.hidden) recoverConnection();
   renderSessions(); updateControls();
 });
-window.addEventListener("offline", () => { if (current) { current.online = false; current.streamController?.abort(); updateControls(); } setNetwork("reconnecting", "Offline"); });
-window.addEventListener("online", () => { if (token) { if (current) activate(current.meta, { reconnect: true }); else setNetwork("online", "Connected"); refreshSessions(); } });
-window.addEventListener("pagehide", () => logout("", { clearRemembered: false }));
+window.addEventListener("offline", () => {
+  if (!token) return;
+  if (current) { current.online = false; current.controller.abort(); updateControls(); }
+  setNetwork("reconnecting", "Offline");
+});
+window.addEventListener("online", recoverConnection);
+window.addEventListener("pagehide", () => {
+  // A cached mobile page is suspended, not logged out. Keep credentials/drafts
+  // in memory and navigation in sessionStorage; no credentials are written here.
+  closeContextPane({ remember: true });
+  if (current) { current.online = false; current.controller.abort(); clearTimeout(current.refreshTimer); }
+  clearTimeout(sessionPoll); clearTimeout(folderPoll);
+});
+window.addEventListener("pageshow", (event) => { if (event.persisted) recoverConnection(); });
 const rememberedToken = readRememberedToken(preferenceStorage);
-logout("", { clearRemembered: false });
+logout("", { clearRemembered: false, clearNavigation: false });
 if (rememberedToken) void connectWithToken(rememberedToken, { remember: true });

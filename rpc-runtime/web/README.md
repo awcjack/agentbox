@@ -13,6 +13,21 @@ restrictive CSP; the server should also send `frame-ancestors 'none'` and
 `Cache-Control: no-store` for HTML. Keep the runtime's origin allowlist aligned
 with the browser's actual origin. Use HTTPS or a trusted private VPN.
 
+## Mobile connection recovery
+
+Phone backgrounding and back/forward-cache suspension preserve in-memory login,
+open tabs and unsent drafts. Returning to the foreground resynchronizes the selected
+conversation and replaces stale event streams. Offline/online events disable writes
+while disconnected and reconnect promptly when connectivity returns. VPN/private-network
+outages can leave the browser reporting online: failed reads and stalled event streams
+still reconnect with bounded backoff, without requiring a reload. Restore your secure
+network/VPN if the connection remains unavailable. Prompts, approvals, session creation,
+and other writes are never automatically resent; inspect the conversation before retrying
+an ambiguous send. A full reload restores tab selection after login, but not unsent drafts.
+
+Optional real-browser recovery regression: `node web/browser-smoke.mjs --recovery`
+(with Playwright and Chromium configured as for the other browser smoke tests).
+
 ## Retry and interrupted-tool status
 
 Provider retry events have a separate live status: **Retrying 1/3**, recovery,
@@ -66,7 +81,10 @@ rendering tests cover interrupted parents, pending calls, and execution preceden
 - Each opened session has a tab. Switch tabs with the mouse or Left/Right,
   Home/End keys; drafts and approvals remain independent. Closing a tab leaves
   Pi running and its draft available when reopened from the sidebar. End & archive
-  stops it. Tab navigation and drafts stay in page memory, cleared on reload/logout.
+  stops it. Tab IDs, order and selection survive refresh in per-tab sessionStorage;
+  only sessions still accessible after login are restored, without starting processes.
+  Logout clears saved tabs. Drafts and attachments stay in page memory and clear on
+  reload/logout; they are never written to browser storage.
   Tabs reuse the sidebar activity colors: green spinner while loading/running,
   yellow when input or action is needed, blue for finished (unread), and muted
   idle/ended markers. Hover or focus a tab to read the status label.
@@ -120,7 +138,9 @@ rendering tests cover interrupted parents, pending calls, and execution preceden
   logout or page exit. Optional **Remember on this device** stores the raw bearer
   token in this browser's local storage (`agentbox.pi.auth-token.v1`) until logout
   or a rejected token; reload restores the session. Credentials never enter
-  cookies, sessionStorage, IndexedDB, or a service worker. Display preferences
+  cookies, sessionStorage, IndexedDB, or a service worker. Temporary connection/VPN
+  failures retain the remembered token and retry login automatically; a rejected
+  token (401) clears it. Display preferences
   also use local storage; session folder assignments are server-side (legacy local
   assignments are removed after import).
 - Model selection, Enter to send, Shift+Enter for a newline, IME-safe input,

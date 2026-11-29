@@ -10,6 +10,7 @@ import { normalizeFolder } from "./sidebar.mjs";
 
 const serveOnly = process.argv.includes("--serve");
 const responsiveOnly = process.argv.includes("--responsive");
+const recoveryOnly = process.argv.includes("--recovery");
 const models = [
   { provider: "fixture", id: "pi-fast", name: "Pi Fast", input: ["text", "image"] },
   { provider: "fixture", id: "pi-reasoning", name: "Pi Reasoning", input: ["text", "image"] },
@@ -316,7 +317,7 @@ if (serveOnly) {
 const { chromium } = await import(process.env.PLAYWRIGHT_MODULE || "playwright");
 const output = process.env.SMOKE_OUTPUT_DIR || tmpdir();
 assert.ok((await stat(output)).isDirectory(), "Screenshot output directory must already exist");
-const browser = await chromium.launch({ headless: true, ...(process.env.CHROMIUM_EXECUTABLE ? { executablePath: process.env.CHROMIUM_EXECUTABLE } : {}) });
+const browser = await chromium.launch({ headless: true, chromiumSandbox: true, ...(process.env.CHROMIUM_EXECUTABLE ? { executablePath: process.env.CHROMIUM_EXECUTABLE } : {}) });
 
 async function until(check, label) {
   const deadline = Date.now() + 12_000;
@@ -458,8 +459,102 @@ async function responsiveSmoke() {
   } finally { await context.close(); }
 }
 
+async function recoverySmoke() {
+  for (const mobile of [false, true]) {
+    const context = await browser.newContext({ viewport: mobile ? { width: 390, height: 844 } : { width: 1440, height: 1000 }, isMobile: mobile, hasTouch: mobile });
+    const page = await context.newPage(); page.setDefaultTimeout(12_000);
+    const errors = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    const el = (id) => page.locator(`#${id}`);
+    const sidebar = async () => { if (mobile) await el("open-drawer").click(); };
+    const ready = () => until(async () => await el("session-status").textContent() === "READY" && await el("connection-label").textContent() === "Connected", "recovery ready");
+    const tabIds = () => page.locator(".session-tab").evaluateAll((nodes) => nodes.map((node) => node.dataset.id));
+    const writes = () => calls.filter((call) => call.method !== "GET" && !call.command?.type?.startsWith("get_")).length;
+    try {
+      await page.goto(origin);
+      await el("remember-token").check(); await login(page);
+      for (const name of ["Recovery first", "Recovery second"]) {
+        await sidebar(); await el("new-session").click();
+        await el("new-name").fill(name); await el("create-session").click(); await ready();
+      }
+      const ids = await tabIds(), selected = ids[1], session = sessions.get(selected);
+      assert.equal(ids.length, 2);
+      await el("prompt").fill("Unsent mobile draft");
+      const before = writes();
+      await context.setOffline(true);
+      await until(() => el("connection-label").textContent().then((text) => text === "Offline"), "offline detected");
+      assert.equal(await el("send").isDisabled(), true);
+      await context.setOffline(false); await ready();
+      assert.equal(await el("prompt").inputValue(), "Unsent mobile draft");
+      assert.deepEqual(await tabIds(), ids);
+
+      // Private-network loss does not necessarily change navigator.onLine.
+      await page.route("**/v1/**", (route) => route.abort("failed"));
+      disconnect(session);
+      await until(() => el("connection-label").textContent().then((text) => text === "Reconnecting"), "VPN interruption detected");
+      assert.equal(await page.evaluate(() => navigator.onLine), true);
+      await page.unroute("**/v1/**"); await ready();
+      assert.equal(await el("prompt").inputValue(), "Unsent mobile draft");
+
+      const subscriptions = session.subscriptions;
+      await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent("pagehide", { persisted: true })));
+      assert.equal(await el("login-dialog").isVisible(), false, "cached page suspension is not logout");
+      await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true })));
+      await ready();
+      await until(() => session.subscriptions > subscriptions, "cached page stream replaced");
+      assert.equal(await el("prompt").inputValue(), "Unsent mobile draft");
+      assert.deepEqual(await tabIds(), ids);
+      assert.equal(writes(), before, "recovery never replays writes");
+
+      // Remembered startup during VPN failure keeps credentials and navigation.
+      await page.route("**/v1/**", (route) => route.abort("failed"));
+      await page.reload();
+      await until(() => el("login-error").textContent().then((text) => text.includes("secure network/VPN")), "startup retries VPN failure");
+      assert.equal(await page.evaluate(() => localStorage.getItem("agentbox.pi.auth-token.v1")), "smoke-token");
+      assert.deepEqual(await page.evaluate(() => JSON.parse(sessionStorage.getItem("agentbox.pi.open-tabs.v1"))), { ids, selected });
+      await page.unroute("**/v1/**");
+      await el("login-dialog").waitFor({ state: "hidden" }); await ready();
+      assert.deepEqual(await tabIds(), ids);
+      assert.equal(await page.locator(".session-tab.active").getAttribute("data-id"), selected);
+      assert.equal(await el("prompt").inputValue(), "", "refresh does not persist drafts");
+      assert.equal(writes(), before, "refresh restoration does not start sessions or replay writes");
+
+      // Closing a tab, last-tab close and explicit logout stay closed on reload.
+      await page.locator(`.session-tab[data-id="${selected}"] .session-tab-close`).click(); await ready();
+      await page.reload(); await el("login-dialog").waitFor({ state: "hidden" }); await ready();
+      assert.deepEqual(await tabIds(), [ids[0]]);
+      await page.locator(".session-tab-close").click();
+      await page.reload(); await el("login-dialog").waitFor({ state: "hidden" });
+      assert.deepEqual(await tabIds(), []);
+      await sidebar(); await el("logout").click();
+      assert.equal(await page.evaluate(() => sessionStorage.getItem("agentbox.pi.open-tabs.v1")), null);
+      assert.equal(await page.evaluate(() => localStorage.getItem("agentbox.pi.auth-token.v1")), null);
+      await login(page); // Default login still never stores a credential.
+      await sidebar(); await el("new-session").click();
+      await el("new-name").fill("Manual login restore"); await el("create-session").click(); await ready();
+      const manualIds = await tabIds();
+      await page.evaluate(() => {
+        const key = "agentbox.pi.open-tabs.v1", tabs = JSON.parse(sessionStorage.getItem(key));
+        tabs.ids.push("inaccessible-runtime"); sessionStorage.setItem(key, JSON.stringify(tabs));
+      });
+      await page.reload(); await el("login-dialog").waitFor({ state: "visible" });
+      assert.equal(await page.evaluate(() => localStorage.getItem("agentbox.pi.auth-token.v1")), null);
+      await login(page); await ready();
+      assert.deepEqual(await tabIds(), manualIds, "manual login restores accessible tabs only");
+      await page.evaluate(() => localStorage.setItem("agentbox.pi.auth-token.v1", "rejected-fixture-token"));
+      await page.reload();
+      await until(() => el("login-error").textContent().then((text) => text.includes("Invalid smoke token")), "rejected remembered login");
+      assert.equal(await page.evaluate(() => localStorage.getItem("agentbox.pi.auth-token.v1")), null);
+      assert.equal(await page.evaluate(() => sessionStorage.getItem("agentbox.pi.open-tabs.v1")), null);
+      assert.deepEqual(errors, []);
+      console.log(`${mobile ? "mobile" : "desktop"}: PASS refresh tabs/selection, offline/online, VPN loss/startup recovery, cached page resume, draft retention, no write replay, close/logout persistence, manual/rejected login`);
+    } finally { await context.close(); }
+  }
+}
+
 try {
-  if (responsiveOnly) await responsiveSmoke();
+  if (recoveryOnly) await recoverySmoke();
+  else if (responsiveOnly) await responsiveSmoke();
   else for (const [label, viewport] of [["desktop", { width: 1440, height: 1000 }], ["mobile", { width: 390, height: 844 }]]) {
     const context = await browser.newContext({ viewport, isMobile: label === "mobile", hasTouch: label === "mobile", deviceScaleFactor: 1 });
     const page = await context.newPage(); page.setDefaultTimeout(12_000);
@@ -1620,7 +1715,7 @@ try {
       if (label === "mobile") await page.locator("#close-drawer").click();
       await drawerClosed();
       await until(() => group.locator(".tool-detail[open]").count().then((count) => count === 1), "expanded action survives refresh");
-      assert.deepEqual(await page.evaluate(() => ({ local: Object.keys(localStorage).filter((key) => !["agentbox.pi.session-folders.v1", "agentbox.pi.pinned-folders.v1"].includes(key)).sort(), session: sessionStorage.length, cookies: document.cookie })), { local: ["agentbox.pi.hidden-models.v1", "agentbox.pi.hide-profile.v1"], session: 0, cookies: "" }, "only display preferences persist, not auth or drafts");
+      assert.deepEqual(await page.evaluate(() => ({ local: Object.keys(localStorage).filter((key) => !["agentbox.pi.session-folders.v1", "agentbox.pi.pinned-folders.v1"].includes(key)).sort(), session: Object.keys(sessionStorage), cookies: document.cookie })), { local: ["agentbox.pi.hidden-models.v1", "agentbox.pi.hide-profile.v1"], session: ["agentbox.pi.open-tabs.v1"], cookies: "" }, "only preferences and tab IDs persist, not auth or drafts");
       assert.equal(await page.evaluate(() => localStorage.getItem("agentbox.pi.auth-token.v1")), null, "default login does not store auth");
       await openSidebar(); await page.locator("#logout").click(); await page.locator("#login-dialog").waitFor();
       assert.equal(await page.locator("#token").inputValue(), "");
@@ -1644,7 +1739,7 @@ try {
     } finally { await context.close(); }
   }
   assert.deepEqual(serverErrors, []);
-  if (!responsiveOnly && process.env.SETTINGS_ONLY !== "1" && process.env.FOLDERS_TABS_ONLY !== "1") console.log(`Screenshots: ${join(output, "pi-workspace-desktop.png")} and ${join(output, "pi-workspace-mobile.png")}`);
+  if (!responsiveOnly && !recoveryOnly && process.env.SETTINGS_ONLY !== "1" && process.env.FOLDERS_TABS_ONLY !== "1") console.log(`Screenshots: ${join(output, "pi-workspace-desktop.png")} and ${join(output, "pi-workspace-mobile.png")}`);
 } finally {
   await browser.close(); server.closeAllConnections(); await new Promise((resolve) => server.close(resolve));
 }
