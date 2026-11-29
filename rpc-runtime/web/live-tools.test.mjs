@@ -3,12 +3,13 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import vm from "node:vm";
 import { eventCursor } from "./transport.mjs";
+import { applyTranscriptEvent, invalidateTranscript } from "./transcript-cache.mjs";
 import { changesFromTool, createChangeAccumulator, accumulateChange, summarizeFileChanges } from "./file-changes.mjs";
 
 function harness() {
-  const ctx = { cursor: 0, streamController: new AbortController(), tools: new Map() };
+  const ctx = { cursor: 0, streamController: new AbortController(), tools: new Map(), record: { messages: [] } };
   const sandbox = {
-    active: candidate => candidate === ctx, eventCursor,
+    active: candidate => candidate === ctx, eventCursor, applyTranscriptEvent, invalidateTranscript,
     renders: 0, refreshes: 0,
     scheduleRender() { sandbox.renders++; },
     requestRefresh() { sandbox.refreshes++; },

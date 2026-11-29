@@ -12,6 +12,7 @@ const serveOnly = process.argv.includes("--serve");
 const responsiveOnly = process.argv.includes("--responsive");
 const recoveryOnly = process.argv.includes("--recovery");
 const tabsOnly = process.argv.includes("--tabs");
+const cacheOnly = process.argv.includes("--cache");
 const models = [
   { provider: "fixture", id: "pi-fast", name: "Pi Fast", input: ["text", "image"] },
   { provider: "fixture", id: "pi-reasoning", name: "Pi Reasoning", input: ["text", "image"] },
@@ -209,6 +210,8 @@ const server = createServer(async (request, response) => {
       session.subscriptions++;
       response.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-store" }); response.flushHeaders();
       response.write(": connected\n\n");
+      const after = Number(url.searchParams.get("after") || 0), oldest = session.events[0]?.id ?? session.cursor + 1;
+      if (after < oldest - 1 || after > session.cursor) response.write(`event: reset\ndata: ${JSON.stringify({ oldestEventId: oldest })}\n\n`);
       for (const event of session.events) if (event.id > Number(url.searchParams.get("after") || 0)) response.write(event.frame);
       session.clients.add(response); response.on("close", () => session.clients.delete(response)); return;
     }
@@ -634,8 +637,98 @@ async function tabsSmoke() {
   } finally { await context.close(); }
 }
 
+async function cacheSmoke() {
+  for (const mobile of [false, true]) {
+    const context = await browser.newContext({ viewport: mobile ? { width: 390, height: 844 } : { width: 1440, height: 1000 }, isMobile: mobile, hasTouch: mobile });
+    const page = await context.newPage(); page.setDefaultTimeout(12_000);
+    const errors = []; page.on("pageerror", (error) => errors.push(error.message));
+    const el = (id) => page.locator(`#${id}`);
+    const ready = () => until(async () => ["READY", "WORKING"].includes(await el("session-status").textContent()) && await el("connection-label").textContent() === "Connected", "cached conversation ready");
+    const historyReads = (id) => calls.filter((call) => call.id === id && call.command?.type === "get_messages").length;
+    const select = async (id) => {
+      if (mobile) {
+        await el("open-tabs").click(); await page.locator(`.mobile-tab-row[data-id="${id}"] .mobile-tab-select`).click();
+      } else await page.locator(`.session-tab[data-id="${id}"] .session-tab-select`).click();
+      await ready();
+    };
+    try {
+      await page.goto(origin); await login(page);
+      const ids = [];
+      for (const name of ["Cached conversation", "Other cached conversation"]) {
+        if (mobile) await el("open-drawer").click();
+        await el("new-session").click(); await el("new-name").fill(name); await el("create-session").click();
+        await el("new-dialog").waitFor({ state: "hidden" }); await ready();
+        ids.push(await page.locator(".session-tab.active").getAttribute("data-id"));
+      }
+      const [a, b] = ids, session = sessions.get(a);
+      assert.equal(historyReads(a), 1); assert.equal(historyReads(b), 1);
+      complete(session, { role: "user", content: "A question while away", timestamp: ++tick });
+      complete(session, { role: "assistant", content: "The missed answer", timestamp: ++tick });
+      emit(session, { type: "agent_settled" });
+      await select(a);
+      await page.getByText("The missed answer", { exact: true }).waitFor();
+      assert.equal(historyReads(a), 1, "switching back replays missed messages instead of fetching history");
+      assert.equal(await page.locator("article.message").count(), 2);
+      await el("prompt").fill("Draft retained across cached switches");
+      await select(b); await select(a);
+      assert.equal(historyReads(a), 1); assert.equal(historyReads(b), 1);
+      assert.equal(await el("prompt").inputValue(), "Draft retained across cached switches");
+      assert.equal(await page.locator("article.message").count(), 2, "overlapping replay never duplicates messages");
+
+      const subscriptions = session.subscriptions;
+      disconnect(session);
+      await until(() => session.subscriptions > subscriptions, "cached EOF reconnect"); await ready();
+      assert.equal(historyReads(a), 1, "reconnect retains its cached transcript");
+      await select(b);
+      const message = { role: "assistant", content: [{ type: "text", text: "" }], timestamp: ++tick };
+      session.streaming = true;
+      emit(session, { type: "message_start", message });
+      update(session, { type: "text_delta", contentIndex: 0, delta: "Live prefix " });
+      await select(a); await page.getByText("Live prefix", { exact: false }).waitFor();
+      assert.equal(historyReads(a), 1);
+      await select(b);
+      update(session, { type: "text_delta", contentIndex: 0, delta: "and missed tail" });
+      complete(session, { ...message, content: [{ type: "text", text: "Live prefix and missed tail" }] });
+      session.streaming = false; emit(session, { type: "agent_settled" });
+      await select(a); await page.getByText("Live prefix and missed tail", { exact: true }).waitFor();
+      assert.equal(await page.locator("article.message").count(), 3);
+      assert.equal(historyReads(a), 1, "live partial replay needs no transcript download");
+
+      await select(b);
+      complete(session, { role: "assistant", content: "After replay window eviction", timestamp: ++tick });
+      emit(session, { type: "agent_settled" });
+      session.events = session.events.slice(-1); // Cached cursor is now too old.
+      await select(a); await page.getByText("After replay window eviction", { exact: true }).waitFor();
+      assert.equal(historyReads(a), 2, "expired replay falls back to one full history read");
+
+      await select(b);
+      session.messages = [{ role: "assistant", content: "Compacted context", timestamp: ++tick }];
+      emit(session, { type: "compaction_end" });
+      await select(a); await page.getByText("Compacted context", { exact: true }).waitFor();
+      assert.equal(historyReads(a), 3, "compaction invalidates the cached history");
+      assert.equal(await page.locator("article.message").count(), 1);
+
+      await select(b);
+      session.nativeSessionId = randomUUID(); session.events = [];
+      session.messages = [{ role: "user", content: "Replacement conversation", timestamp: ++tick }];
+      emit(session, { type: "supervisor", event: "conversation_changed", nativeSessionId: session.nativeSessionId });
+      await select(a); await page.getByText("Replacement conversation", { exact: true }).waitFor();
+      assert.equal(historyReads(a), 4, "native replacement never reuses old history");
+      assert.equal(await page.locator("article.message").count(), 1);
+      assert.equal(await el("prompt").inputValue(), "Draft retained across cached switches");
+      if (mobile) await el("open-drawer").click();
+      await el("refresh-sessions").click();
+      if (mobile) await el("close-drawer").click();
+      await until(() => historyReads(a) === 5, "manual Refresh forces authoritative history"); await ready();
+      assert.deepEqual(errors, []);
+      console.log(`${mobile ? "mobile" : "desktop"}: PASS one initial history read, cached tab switches/EOF, missed messages/partial replay, no duplicates, eviction/compaction/native/manual fallbacks`);
+    } finally { await context.close(); }
+  }
+}
+
 try {
-  if (tabsOnly) await tabsSmoke();
+  if (cacheOnly) await cacheSmoke();
+  else if (tabsOnly) await tabsSmoke();
   else if (recoveryOnly) await recoverySmoke();
   else if (responsiveOnly) await responsiveSmoke();
   else for (const [label, viewport] of [["desktop", { width: 1440, height: 1000 }], ["mobile", { width: 390, height: 844 }]]) {
@@ -1822,7 +1915,7 @@ try {
     } finally { await context.close(); }
   }
   assert.deepEqual(serverErrors, []);
-  if (!responsiveOnly && !recoveryOnly && !tabsOnly && process.env.SETTINGS_ONLY !== "1" && process.env.FOLDERS_TABS_ONLY !== "1") console.log(`Screenshots: ${join(output, "pi-workspace-desktop.png")} and ${join(output, "pi-workspace-mobile.png")}`);
+  if (!responsiveOnly && !recoveryOnly && !tabsOnly && !cacheOnly && process.env.SETTINGS_ONLY !== "1" && process.env.FOLDERS_TABS_ONLY !== "1") console.log(`Screenshots: ${join(output, "pi-workspace-desktop.png")} and ${join(output, "pi-workspace-mobile.png")}`);
 } finally {
   await browser.close(); server.closeAllConnections(); await new Promise((resolve) => server.close(resolve));
 }

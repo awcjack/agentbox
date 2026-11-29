@@ -28,6 +28,25 @@ an ambiguous send. A full reload restores tab selection after login, but not uns
 Optional real-browser recovery regression: `node web/browser-smoke.mjs --recovery`
 (with Playwright and Chromium configured as for the other browser smoke tests).
 
+## Cached conversation synchronization
+
+Opening a conversation for the first time fetches its completed messages. Returning
+within the same page or reconnecting reuses that transcript and replays missed events;
+normal message completions append locally instead of downloading the full history.
+Metadata, agent state and current approvals are still fetched. Writes remain disabled
+until replay and state reconciliation finish. A settled-run checkpoint limits replay
+while retaining enough events to reconstruct live text, thinking and tool progress.
+
+A full history read is still required after a page reload, an expired/gapped event
+stream, a changed native conversation, compaction, shell-history changes, handled
+extension commands, or ambiguous message identities. **Refresh** explicitly forces an
+authoritative history read. Cached messages stay in page memory only and clear on
+logout/reload; no transcript is added to browser storage. Pi still does not paginate
+its first `get_messages` response.
+
+Browser regression: `node web/browser-smoke.mjs --cache` verifies desktop/mobile
+history-read counts, missed messages, live partial replay and full-snapshot fallbacks.
+
 ## Retry and interrupted-tool status
 
 Provider retry events have a separate live status: **Retrying 1/3**, recovery,
@@ -392,11 +411,15 @@ Verified against the project's locked nixpkgs revision
 - [RPC wire transformation](https://github.com/earendil-works/pi/blob/v0.84.2/packages/coding-agent/src/modes/json-event.ts)
   strips cumulative partials from `message_update`, requiring delta assembly.
 
-On selection/reconnect/reset, metadata is fetched **before** snapshot RPCs and
-its `latestEventId` is used for the subscription. Completed messages are always
-reconciled via `get_messages`, never appended from replayed `message_end` events.
-Committed snapshots take precedence over replayed partials with the same role
-and timestamp. Live tool results are correlated by `toolCallId`. Pending dialogs
+On selection/reconnect/reset, metadata is fetched **before** snapshot RPCs.
+Without a valid cache, capture `latestEventId` before `get_messages` and subscribe
+from that cursor. With a matching native identity and valid checkpoint, only read
+state and subscribe from the cached cursor. Completed `message_end` events append
+locally; exact overlapping messages are deduplicated by role/timestamp or tool-call
+ID. Conflicting identities invalidate the cache rather than replacing an authoritative
+snapshot. Settled runs advance the checkpoint; replay gaps and history rewrites
+force a fresh snapshot. Committed snapshots take precedence over replayed partials
+with the same role and timestamp. Live tool results are correlated by `toolCallId`. Pending dialogs
 come from metadata, so historical requests cannot resurrect resolved approvals.
 Concurrent metadata reads are guarded against newer UI resolution events.
 
@@ -535,7 +558,8 @@ on JS/CSP errors and saves `pi-workspace-desktop.png` and
   Drafts are not saved into that history.
 - When first joining a delta-only stream mid-message, text before the captured
   cursor is unavailable from `get_messages`. New deltas are displayed immediately;
-  completion reconciles the full message from the authoritative snapshot.
+  the final `message_end` supplies the complete message. Ambiguous message identity
+  falls back to an authoritative snapshot.
 - Message history is fully rendered, not virtualized. Extremely large
   conversations or tool outputs can be expensive to display.
 - This directory does not configure static hosting or modify the backend.

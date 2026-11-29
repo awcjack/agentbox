@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import vm from "node:vm";
 import { retryState, retryLabel } from "./retry-state.mjs";
 import { eventCursor } from "./transport.mjs";
+import { applyTranscriptEvent, invalidateTranscript } from "./transcript-cache.mjs";
 
 const start = (attempt = 1) => ({ type: "auto_retry_start", attempt, maxAttempts: 3, errorMessage: "WebSocket closed 1012" });
 const end = (finalError = "WebSocket closed 1012", attempt = 3) => ({ type: "auto_retry_end", success: false, attempt, finalError });
@@ -35,8 +36,8 @@ test("cancellation, nonretryable final errors, missing evidence and settlement a
 
 test("retry event wiring updates display without RPC writes or raw error notices", () => {
   const source = readFileSync(new URL("./app.mjs", import.meta.url), "utf8");
-  const ctx = { cursor: 0, streamController: new AbortController() };
-  const sandbox = { active: () => true, eventCursor, retryState, scheduleRender() {}, requestRefresh() {} };
+  const ctx = { cursor: 0, streamController: new AbortController(), record: { messages: [] } };
+  const sandbox = { active: () => true, eventCursor, retryState, applyTranscriptEvent, invalidateTranscript, scheduleRender() {}, requestRefresh() {} };
   vm.createContext(sandbox);
   vm.runInContext(source.slice(source.indexOf("function handleEvent("), source.indexOf("async function runSession(")), sandbox);
   let id = 0;

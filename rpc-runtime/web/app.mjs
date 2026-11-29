@@ -16,6 +16,7 @@ import { modelKey, readHiddenModels, saveHiddenModels, visibleModels } from "./m
 import { readRememberedToken, saveRememberedToken, clearRememberedToken } from "./auth-storage.mjs";
 import { readTabs, saveTabs, clearTabs } from "./tab-storage.mjs";
 import { isConnectionInterruption, waitForReconnect } from "./connection.mjs";
+import { transcriptCursor, invalidateTranscript, applyTranscriptEvent } from "./transcript-cache.mjs";
 import { mountBrowserPanel } from "./browser-panel.mjs";
 import { fetchDownload, saveDownload } from "./downloads.mjs";
 import { createFilePreview, isMediaPreviewPath } from "./file-preview.mjs";
@@ -1643,6 +1644,7 @@ function applyMeta(ctx, meta) {
     if (browserBinding?.ctx === ctx) closeContextPane();
     cancelModels(ctx); ctx.modelsRequested = true; ctx.record.models = [];
     ctx.record.messages = []; ctx.record.messagesNativeId = null; delete ctx.record.promptRecall;
+    invalidateTranscript(ctx.record);
     ctx.partial = null; ctx.bash = null; ctx.tools.clear(); ctx.record.uiDrafts.clear();
     ctx.state = {}; ctx.stateRevision++; ctx.uiRevision++;
     ctx.commands = undefined; ctx.commandError = null; ctx.thinkingCatalog = null;
@@ -1674,28 +1676,38 @@ async function snapshot(ctx, initial = false) {
   }
   if (ctx.fastModeRefresh === fastModeRefresh) ctx.fastModeRefresh = null;
   applyMeta(ctx, meta);
-  if (initial && meta.status === "running") setNetwork("reconnecting", meta.activity === "starting" ? "Starting agent" : "Syncing conversation");
+  const cached = transcriptCursor(ctx.record, meta);
+  if (initial && meta.status === "running") setNetwork("reconnecting", meta.activity === "starting" ? "Starting agent" : cached === null ? "Syncing conversation" : "Catching up");
   if (meta.status !== "running") { ctx.ready = true; ctx.state.isStreaming = false; renderMessages(); updateControls(); return cursor; }
   const revision = ctx.stateRevision, messagesNativeId = ctx.meta.nativeSessionId;
-  const [messages, state] = await Promise.all([rpc(ctx, { type: "get_messages" }), rpc(ctx, { type: "get_state" })]);
+  const transcriptRevision = ctx.record.transcriptRevision || 0;
+  const [messages, state] = await Promise.all([
+    cached === null ? rpc(ctx, { type: "get_messages" }) : null,
+    rpc(ctx, { type: "get_state" }),
+  ]);
   if (!active(ctx) || ctx.replacing) return null;
-  ctx.record.messages = messages?.messages || [];
-  ctx.record.messagesNativeId = messagesNativeId;
+  if (cached === null) {
+    ctx.record.messages = messages?.messages || [];
+    ctx.record.messagesNativeId = messagesNativeId;
+    if (transcriptRevision === (ctx.record.transcriptRevision || 0)) ctx.record.transcriptCursor = cursor;
+    else { invalidateTranscript(ctx.record); ctx.refreshAgain = true; }
+  }
+  if (initial) ctx.replayUntil = cached !== null && cached < cursor ? cursor : null;
   const freshState = initial || revision === ctx.stateRevision;
   if (freshState) ctx.state = state || {};
   if (ctx.partial && ctx.record.messages.some((message) => messageKey(message) && messageKey(message) === messageKey(ctx.partial))) ctx.partial = null;
   for (const message of ctx.record.messages) if (message.role === "toolResult") ctx.tools.delete(message.toolCallId);
-  ctx.ready = true;
+  ctx.ready = ctx.replayUntil == null;
   if (freshState) refreshThinkingLevels(ctx, initial);
   if (initial || ctx.modelsRequested) { const force = ctx.forceModelsRequested; ctx.modelsRequested = false; ctx.forceModelsRequested = false; refreshModels(ctx, force); }
   renderModels(ctx); renderSessions(); scheduleRender();
-  return cursor;
+  return initial && cached !== null ? cached : cursor;
 }
 function requestRefresh(ctx) {
   if (!active(ctx)) return;
   ctx.refreshAgain = true;
   if (ctx.record.conversationBusy) return;
-  if (ctx.refreshTimer || ctx.refreshing || ctx.connecting) return;
+  if (ctx.refreshTimer || ctx.refreshing || ctx.connecting || ctx.replayUntil != null) return;
   ctx.refreshTimer = setTimeout(async () => {
     ctx.refreshTimer = null;
     if (!active(ctx)) return;
@@ -1715,15 +1727,32 @@ function requestRefresh(ctx) {
 }
 function handleEvent(ctx, frame) {
   if (!active(ctx) || ctx.reset || ctx.streamController.signal.aborted) return;
-  if (frame.event === "reset") { ctx.reset = true; ctx.streamController.abort(); return; }
+  if (frame.event === "reset") { invalidateTranscript(ctx.record); ctx.reset = true; ctx.streamController.abort(); return; }
   if (frame.event !== "pi") return;
-  const cursor = eventCursor(frame.id);
-  if (cursor === null) throw new ApiError("The event stream contained an invalid cursor.");
-  if (cursor <= ctx.cursor) return;
-  ctx.cursor = cursor;
-  let event;
-  try { event = JSON.parse(frame.data); } catch { throw new ApiError("The event stream contained invalid JSON."); }
-  if (!event || typeof event !== "object") throw new ApiError("The event stream contained an invalid event.");
+  try {
+    const cursor = eventCursor(frame.id);
+    if (cursor === null) throw new ApiError("The event stream contained an invalid cursor.");
+    if (cursor <= ctx.cursor) return;
+    if (cursor !== ctx.cursor + 1) throw new ApiError("The event stream missed conversation events.");
+    let event;
+    try { event = JSON.parse(frame.data); } catch { throw new ApiError("The event stream contained invalid JSON."); }
+    if (!event || typeof event !== "object" || typeof event.type !== "string") throw new ApiError("The event stream contained an invalid event.");
+    ctx.cursor = cursor;
+    applyTranscriptEvent(ctx.record, event, cursor);
+    handleSessionEvent(ctx, event);
+    if (!ctx.reset && ctx.replayUntil != null && cursor >= ctx.replayUntil) {
+      ctx.replayUntil = null;
+      // Replay can contain older queue/state events. Reconcile lightweight state
+      // once more before enabling writes; never fetch history just for this.
+      ctx.ready = false;
+      requestRefresh(ctx);
+    }
+  } catch (error) {
+    invalidateTranscript(ctx.record); ctx.reset = true; ctx.streamController.abort();
+    throw error;
+  }
+}
+function handleSessionEvent(ctx, event) {
   const type = event.type;
   if (["auto_retry_start", "auto_retry_end", "message_start", "message_end", "agent_settled"].includes(type)) {
     ctx.retry = retryState(ctx.retry, event);
@@ -1735,7 +1764,7 @@ function handleEvent(ctx, frame) {
     scheduleRender();
   } else if (type === "message_end") {
     if (event.message?.role === "assistant") ctx.partial = null;
-    requestRefresh(ctx);
+    scheduleRender(); requestRefresh(ctx);
   } else if (type === "agent_start") {
     ctx.state.isStreaming = true; ctx.stateRevision++; updateControls();
   } else if (["agent_end", "agent_settled", "turn_end"].includes(type)) {
@@ -1803,7 +1832,7 @@ async function runSession(ctx) {
     // Snapshots do not include retry history. Do not carry live retry claims
     // across a reconnect cursor that may skip the corresponding end event.
     ctx.retry = null; scheduleRender();
-    ctx.connecting = true; ctx.online = false; ctx.ready = false; ctx.partial = null; ctx.bash = null; ctx.tools.clear();
+    ctx.connecting = true; ctx.online = false; ctx.ready = false; ctx.replayUntil = null; ctx.partial = null; ctx.bash = null; ctx.tools.clear();
     setNetwork("reconnecting", failures ? "Reconnecting" : "Connecting"); updateControls();
     try {
       // Do not overlap a reconnect snapshot with a snapshot started by the old stream.
@@ -1820,7 +1849,7 @@ async function runSession(ctx) {
       try {
         await api.events(`${path(ctx, "/events")}?after=${ctx.cursor}`, {
           signal: ctx.streamController.signal,
-          onOpen: () => { if (active(ctx)) { ctx.online = true; openedAt = Date.now(); setNetwork("online", "Connected"); updateControls(); } },
+          onOpen: () => { if (active(ctx)) { ctx.online = true; openedAt = Date.now(); setNetwork("online", "Connected"); updateControls(); if (ctx.refreshAgain) requestRefresh(ctx); } },
           onEvent: (frame) => handleEvent(ctx, frame),
         });
       } finally {
@@ -2831,6 +2860,7 @@ $("folder-form").addEventListener("submit", (event) => {
   } catch (error) { $("folder-error").textContent = error.message; $("folder-error").hidden = false; }
 });
 $("refresh-sessions").addEventListener("click", () => {
+  if (current) invalidateTranscript(current.record);
   if (current) { current.commands = undefined; current.commandError = null; current.thinkingCatalog = null; current.modelsRequested = true; current.forceModelsRequested = true; cancelModels(current); }
   void refreshSessions({ refreshProjects: true });
   if (current?.online && current.ready) requestRefresh(current);

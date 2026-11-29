@@ -762,11 +762,17 @@ even when there is nothing to replay. This supplies body bytes without waiting
 for Pi activity or the periodic heartbeat and does not advance the event cursor.
 
 Reconnect with `Last-Event-ID` or
-`?after=<id>`. If the requested cursor predates the bounded ring, the first SSE
-message is a `reset` event containing `oldestEventId`.
-Read-command responses travel over HTTP only, not the SSE replay ring. Capture
-`latestEventId` before snapshot reads, then subscribe from that cursor and
-reconcile completed messages rather than appending replayed copies. Normal
+`?after=<id>`. If the requested cursor predates the bounded ring (including zero)
+or is ahead of the latest event, the first SSE message is a `reset` event containing
+`oldestEventId`.
+Read-command responses travel over HTTP only, not the SSE replay ring. On first
+load, capture `latestEventId` before snapshot reads, then subscribe from that cursor.
+The web UI caches completed messages and a safe replay checkpoint in page memory:
+session switches/reconnects read metadata/state and replay missed events instead
+of downloading all messages again. Exact overlapping completions are deduplicated;
+conflicting message identities, replay gaps, native replacement, compaction and
+other history rewrites trigger full snapshots. Manual Refresh also forces one.
+Transcript caches never enter browser storage and clear on logout/reload. Normal
 socket backpressure is buffered; persistently slow clients are disconnected
 once their buffer exceeds `maxEventBytes + maxRecordBytes`.
 
