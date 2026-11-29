@@ -1817,6 +1817,54 @@ test("stderr and event history are bounded and SSE reports replay gaps", async (
   controller.abort();
 });
 
+for (const cursor of ["zero evicted", "future", "valid boundary"]) {
+  test(`SSE replay handles ${cursor} cursor`, { timeout: 5_000 }, async (t) => {
+    const { baseUrl, children, runtime } = await fixture(t, config({ limits: { maxEvents: 2 } }));
+    const id = await createSession(baseUrl);
+    for (let n = 1; n <= 3; n++) children[0].output({ type: "event", n });
+    await new Promise((resolve) => setImmediate(resolve));
+    const session = runtime.sessions.get(id);
+    const oldest = session.events.records[0].id;
+    const latest = session.events.nextId - 1;
+    assert.ok(oldest > 1, "early events have been evicted");
+    const afterId = cursor === "zero evicted" ? 0 : cursor === "future" ? latest + 1 : oldest - 1;
+    const controller = new AbortController();
+    t.after(() => controller.abort());
+    try {
+      const stream = await fetch(`${baseUrl}/v1/sessions/${id}/events`, {
+        headers: { Authorization: `Bearer ${TOKEN}`, "Last-Event-ID": String(afterId) },
+        signal: controller.signal,
+      });
+      assert.equal(stream.status, 200);
+      const reader = stream.body.getReader();
+      const decoder = new TextDecoder();
+      let replay = "";
+      const expectedEnd = cursor === "future" ? `data: ${JSON.stringify({ oldestEventId: oldest })}\n\n` : `data: ${session.events.records.at(-1).data}\n\n`;
+      while (!replay.includes(expectedEnd)) {
+        const { value, done } = await reader.read();
+        assert.equal(done, false);
+        replay += decoder.decode(value, { stream: true });
+      }
+      if (cursor === "valid boundary") {
+        assert.doesNotMatch(replay, /event: reset/);
+      } else {
+        assert.match(replay, /event: reset/);
+        assert.ok(replay.includes(`data: ${JSON.stringify({ oldestEventId: oldest })}\n\n`));
+      }
+      if (cursor === "future") {
+        assert.doesNotMatch(replay, /event: pi/);
+      } else {
+        assert.match(replay, /"n":2/);
+        assert.match(replay, /"n":3/);
+        assert.doesNotMatch(replay, /"n":1/);
+      }
+      assert.equal(session.status, "running");
+    } finally {
+      controller.abort();
+    }
+  });
+}
+
 test("extension dialogs only accept method-correct, single-use responses", async (t) => {
   const { baseUrl, children } = await fixture(t);
   const id = await createSession(baseUrl);

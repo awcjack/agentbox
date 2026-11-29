@@ -1290,7 +1290,7 @@ class Session extends EventEmitter {
     // Some browser/proxy paths buffer header-only responses until body data arrives.
     if (!this.writeSse(response, ": connected\n\n")) return;
     const oldest = this.events.records[0]?.id ?? this.events.nextId;
-    if (afterId > 0 && afterId < oldest - 1) {
+    if (afterId < oldest - 1 || afterId > this.events.nextId - 1) {
       if (!this.writeSse(response, `event: reset\ndata: ${JSON.stringify({ oldestEventId: oldest })}\n\n`)) return;
     }
     for (const event of this.events.records) {
