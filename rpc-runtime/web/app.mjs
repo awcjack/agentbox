@@ -2012,6 +2012,69 @@ $("conversation-action-form").addEventListener("submit", async (event) => {
   }
 });
 $("close-copy").addEventListener("click", () => $("copy-dialog").close());
+function closeMobileTabs() {
+  $("tabs-dialog").close();
+}
+function renderMobileTabs() {
+  const root = $("mobile-tabs"), dialog = $("tabs-dialog"), toggle = $("open-tabs");
+  toggle.disabled = !openTabs.length;
+  $("open-tabs-count").textContent = String(openTabs.length);
+  toggle.setAttribute("aria-label", `Open tabs (${openTabs.length})`);
+  toggle.dataset.attention = String(openTabs.some((id) => ["waiting_action", "waiting_reply", "finished"].includes(attention.activity(sessions.find((session) => session.id === id)))));
+  if (!dialog.open) return;
+  if (!openTabs.length) { closeMobileTabs(); return; }
+  const focused = root.contains(document.activeElement) ? {
+    id: document.activeElement.closest(".mobile-tab-row")?.dataset.id,
+    close: document.activeElement.classList.contains("mobile-tab-close"),
+    index: [...root.children].indexOf(document.activeElement.closest(".mobile-tab-row")),
+  } : null;
+  const scroll = root.scrollTop;
+  root.replaceChildren();
+  for (const id of openTabs) {
+    const meta = sessions.find((session) => session.id === id);
+    const row = element("div", "mobile-tab-row"); row.dataset.id = id;
+    row.dataset.activity = attention.activity(meta); row.setAttribute("role", "listitem");
+    row.classList.toggle("active", current?.id === id);
+    const select = element("button", "mobile-tab-select"); select.type = "button";
+    select.setAttribute("aria-current", current?.id === id ? "page" : "false");
+    const symbol = element("span", "session-tab-status"); symbol.setAttribute("aria-hidden", "true");
+    const copy = element("span", "mobile-tab-copy");
+    copy.append(element("strong", "", displayTitle(meta)), element("small", "", `${current?.id === id ? "Current · " : ""}${meta.profile || "workspace"} · ${activityLabel(meta)}`));
+    select.append(symbol, copy);
+    select.addEventListener("click", () => { closeMobileTabs(); activate(meta); });
+    const close = element("button", "mobile-tab-close", "×"); close.type = "button";
+    close.setAttribute("aria-label", `Close tab: ${displayTitle(meta)}`);
+    close.title = "Close tab (session keeps running)";
+    close.addEventListener("click", () => closeTab(id));
+    row.append(select, close); root.append(row);
+  }
+  if (focused) {
+    const row = [...root.children].find((row) => row.dataset.id === focused.id)
+      || root.children[Math.min(focused.index, root.children.length - 1)];
+    row?.querySelector(focused.close ? ".mobile-tab-close" : ".mobile-tab-select")?.focus({ preventScroll: true });
+  }
+  root.scrollTop = scroll;
+}
+$("open-tabs").addEventListener("click", () => {
+  if (!phoneLayout.matches || !openTabs.length) return;
+  sessionActions(false);
+  $("tabs-dialog").showModal();
+  $("open-tabs").setAttribute("aria-expanded", "true");
+  renderMobileTabs();
+  const selected = $("mobile-tabs").querySelector('[aria-current="page"]') || $("mobile-tabs").querySelector(".mobile-tab-select");
+  selected?.focus({ preventScroll: true }); selected?.scrollIntoView({ block: "nearest" });
+});
+$("close-tabs").addEventListener("click", closeMobileTabs);
+$("tabs-dialog").addEventListener("close", () => {
+  $("open-tabs").setAttribute("aria-expanded", "false");
+  $("mobile-tabs").replaceChildren();
+  if (phoneLayout.matches) ($("open-tabs").disabled ? $("open-drawer") : $("open-tabs")).focus({ preventScroll: true });
+});
+$("tabs-dialog").addEventListener("click", (event) => {
+  if (event.target !== $("tabs-dialog")) return;
+  const rect = event.target.getBoundingClientRect();
+  if (event.clientX < rect.left || event.clientX > rect.right || event.clientY < rect.top || event.clientY > rect.bottom) closeMobileTabs();
+});
 function renderTabs() {
   openTabs = openTabs.filter((id) => sessions.some((session) => session.id === id));
   if (token && !pendingTabs) saveTabs(tabStorage, openTabs, current?.id || null);
@@ -2022,6 +2085,7 @@ function renderTabs() {
   })]);
   if (signature === tabsSignature) return;
   tabsSignature = signature;
+  renderMobileTabs();
   const scroll = root.scrollLeft, changed = root.dataset.active !== (current?.id || "");
   const focused = root.contains(document.activeElement) ? {
     id: document.activeElement.closest(".session-tab")?.dataset.id,
@@ -2658,6 +2722,7 @@ async function attachImages(files) {
 }
 
 function logout(message = "", { clearRemembered = true, clearNavigation = true } = {}) {
+  closeMobileTabs();
   if (clearNavigation) { clearTabs(tabStorage); pendingTabs = null; }
   closeContextPane(); // Release with the old credential/identity before clearing auth.
   epoch++; selection++; listVersion++;
@@ -2777,6 +2842,7 @@ $("open-drawer").addEventListener("click", () => drawer(true));
 $("close-drawer").addEventListener("click", () => drawer(false));
 $("drawer-shade").addEventListener("click", () => drawer(false));
 phoneLayout.addEventListener("change", () => {
+  closeMobileTabs();
   drawer(false);
   if (!$("composer").classList.contains("shell-mode")) $("prompt").placeholder = messagePlaceholder();
 });

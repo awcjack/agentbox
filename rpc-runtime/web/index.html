@@ -33,7 +33,8 @@
         <button id="open-drawer" class="icon-button mobile-only" aria-label="Open sessions" aria-expanded="false" aria-controls="sidebar">&#9776;</button>
         <div class="session-heading"><h1 id="session-title">Pi coding workspace</h1><p id="session-subtitle">Code, tools, and persistent conversations.</p></div>
         <span id="session-status" class="status-pill">WORKSPACE</span>
-        <button id="actions-toggle" class="text-button" type="button" aria-label="Session actions" aria-controls="session-tools" aria-expanded="false">Actions <span aria-hidden="true">▾</span></button>
+        <button id="open-tabs" class="icon-button" type="button" aria-label="Open tabs (0)" aria-haspopup="dialog" aria-controls="tabs-dialog" aria-expanded="false" title="Open tabs" disabled><span id="open-tabs-count" aria-hidden="true">0</span></button>
+        <button id="actions-toggle" class="text-button" type="button" aria-label="Session actions" aria-controls="session-tools" aria-expanded="false"><span class="actions-label">Actions <span aria-hidden="true">▾</span></span><span class="actions-icon" aria-hidden="true">⋯</span></button>
         <div id="session-tools" class="session-tools" role="group" aria-label="Session actions">
           <button id="auto-mode" class="auto-toggle" type="button" aria-label="Auto permission mode" aria-pressed="false" title="Auto mode is off. Normal permission rules apply." disabled>Auto: off</button>
           <button id="fast-mode" class="auto-toggle" type="button" aria-label="OpenAI fast mode" aria-pressed="false" aria-describedby="fast-mode-cost fast-mode-help" disabled>Fast: unknown</button>
@@ -92,6 +93,11 @@
       <div id="context-pane-body" class="context-pane-body" tabindex="0"></div>
     </aside>
   </div>
+  <dialog id="tabs-dialog" class="tabs-dialog" aria-labelledby="tabs-title" aria-describedby="tabs-help">
+    <header class="tabs-dialog-header"><h2 id="tabs-title">Open tabs</h2><button id="close-tabs" class="icon-button" type="button" aria-label="Close tab switcher">&times;</button></header>
+    <p id="tabs-help">Switch conversations. Closing a tab keeps Pi running.</p>
+    <div id="mobile-tabs" class="mobile-tabs" role="list" aria-label="Open conversations"></div>
+  </dialog>
   <dialog id="login-dialog" open aria-labelledby="login-title">
     <form id="login-form" class="dialog-body" autocomplete="off">
       <span class="dialog-eyebrow">PI AGENT / AGENTBOX</span><h2 id="login-title">Connect to Pi<span class="accent">.</span></h2><p>Open your coding sessions, review agent activity, and continue work on your codebase.</p>

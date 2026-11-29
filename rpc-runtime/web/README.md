@@ -88,6 +88,12 @@ rendering tests cover interrupted parents, pending calls, and execution preceden
   Tabs reuse the sidebar activity colors: green spinner while loading/running,
   yellow when input or action is needed, blue for finished (unread), and muted
   idle/ended markers. Hover or focus a tab to read the status label.
+  On phones, the header's tab-count button replaces the horizontal strip. It opens
+  a scrollable bottom sheet with wrapping titles, activity labels, the current tab,
+  and separate 44px close targets. Switching preserves drafts; closing keeps Pi
+  running and leaves the sheet open to manage other tabs. Tap outside, Close, or
+  Escape to dismiss. The sheet closes when returning to desktop layout.
+  Optional browser regression: `node web/browser-smoke.mjs --tabs`.
 - Drag the desktop sidebar's right edge to resize it. The focused separator also
   supports Left/Right arrows, Shift for larger steps, and Home/End for limits.
   The transcript and composer resize with it. Drag below 180px (or press Home)

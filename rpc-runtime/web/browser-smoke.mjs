@@ -11,6 +11,7 @@ import { normalizeFolder } from "./sidebar.mjs";
 const serveOnly = process.argv.includes("--serve");
 const responsiveOnly = process.argv.includes("--responsive");
 const recoveryOnly = process.argv.includes("--recovery");
+const tabsOnly = process.argv.includes("--tabs");
 const models = [
   { provider: "fixture", id: "pi-fast", name: "Pi Fast", input: ["text", "image"] },
   { provider: "fixture", id: "pi-reasoning", name: "Pi Reasoning", input: ["text", "image"] },
@@ -520,10 +521,17 @@ async function recoverySmoke() {
       assert.equal(writes(), before, "refresh restoration does not start sessions or replay writes");
 
       // Closing a tab, last-tab close and explicit logout stay closed on reload.
-      await page.locator(`.session-tab[data-id="${selected}"] .session-tab-close`).click(); await ready();
+      if (mobile) {
+        await el("open-tabs").click();
+        await page.locator(`.mobile-tab-row[data-id="${selected}"] .mobile-tab-close`).click();
+        await el("close-tabs").click();
+      } else await page.locator(`.session-tab[data-id="${selected}"] .session-tab-close`).click();
+      await ready();
       await page.reload(); await el("login-dialog").waitFor({ state: "hidden" }); await ready();
       assert.deepEqual(await tabIds(), [ids[0]]);
-      await page.locator(".session-tab-close").click();
+      if (mobile) {
+        await el("open-tabs").click(); await page.locator(".mobile-tab-close").click();
+      } else await page.locator(".session-tab-close").click();
       await page.reload(); await el("login-dialog").waitFor({ state: "hidden" });
       assert.deepEqual(await tabIds(), []);
       await sidebar(); await el("logout").click();
@@ -552,8 +560,83 @@ async function recoverySmoke() {
   }
 }
 
+async function tabsSmoke() {
+  const context = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+  const page = await context.newPage(); page.setDefaultTimeout(12_000);
+  const errors = []; page.on("pageerror", (error) => errors.push(error.message));
+  const el = (id) => page.locator(`#${id}`);
+  const ready = () => until(() => el("session-status").textContent().then((text) => text === "READY"), "tab ready");
+  const ids = [];
+  const creations = () => calls.filter((call) => call.method === "POST" && call.path === "/v1/sessions").length;
+  try {
+    await page.goto(origin); await login(page);
+    assert.equal(await el("open-tabs").isDisabled(), true);
+    for (let i = 0; i < 8; i++) {
+      await el("open-drawer").tap(); await el("new-session").tap();
+      await el("new-name").fill(`${i + 1}. A readable conversation title with enough detail to identify the session`);
+      await el("create-session").tap(); await el("new-dialog").waitFor({ state: "hidden" }); await ready();
+      ids.push(await page.locator(".session-tab.active").getAttribute("data-id"));
+      if (!i) await el("prompt").fill("First tab draft stays here");
+    }
+    const created = creations();
+    assert.equal(await el("session-tabs").isVisible(), false);
+    assert.equal(await el("open-tabs-count").textContent(), "8");
+    assert.ok((await page.locator(".topbar").boundingBox()).height <= 64, "no extra phone tab strip");
+    await noOverflow(page);
+    await page.screenshot({ path: join(output, "pi-tabs-phone.png") });
+    await el("open-tabs").tap();
+    assert.equal(await el("open-tabs").getAttribute("aria-expanded"), "true");
+    assert.equal(await page.locator(".mobile-tab-row").count(), 8);
+    assert.equal(await el("mobile-tabs").evaluate((node) => node.scrollHeight > node.clientHeight), true, "many conversations scroll within the sheet");
+    for (const selector of [".mobile-tab-select", ".mobile-tab-close", "#close-tabs"]) {
+      const box = await page.locator(selector).first().boundingBox();
+      assert.ok(box.height >= 44 && box.width >= 44, `${selector} has a touch-sized target`);
+    }
+    await page.screenshot({ path: join(output, "pi-tabs-sheet.png") });
+    await page.locator(`.mobile-tab-row[data-id="${ids[0]}"] .mobile-tab-select`).tap(); await ready();
+    assert.equal(await el("tabs-dialog").isVisible(), false);
+    assert.equal(await el("prompt").inputValue(), "First tab draft stays here");
+    const subscriptions = sessions.get(ids[0]).subscriptions;
+    await el("open-tabs").tap();
+    await page.locator(`.mobile-tab-row[data-id="${ids[0]}"] .mobile-tab-select`).tap();
+    assert.equal(sessions.get(ids[0]).subscriptions, subscriptions, "selecting current tab does not reconnect");
+    await el("open-tabs").tap();
+    await page.locator(`.mobile-tab-row[data-id="${ids[7]}"] .mobile-tab-close`).tap();
+    assert.equal(await el("tabs-dialog").isVisible(), true, "closing a background tab keeps the sheet open");
+    assert.equal(await page.locator(".mobile-tab-row").count(), 7);
+    await page.locator(`.mobile-tab-row[data-id="${ids[0]}"] .mobile-tab-close`).tap(); await ready();
+    assert.equal(await el("tabs-dialog").isVisible(), true, "closing the current tab keeps the sheet open");
+    assert.equal(await page.locator(".mobile-tab-row.active").getAttribute("data-id"), ids[1]);
+    assert.equal(await page.locator(":focus").getAttribute("class"), "mobile-tab-close");
+    await page.keyboard.press("Escape");
+    await el("tabs-dialog").waitFor({ state: "hidden" });
+    assert.equal(await el("open-tabs").evaluate((node) => node === document.activeElement), true);
+    await el("open-tabs").tap(); await page.mouse.click(2, 2);
+    await el("tabs-dialog").waitFor({ state: "hidden" });
+    for (const [width, height] of [[320, 640], [667, 375]]) {
+      await page.setViewportSize({ width, height }); await noOverflow(page);
+      await el("open-tabs").tap();
+      const box = await el("tabs-dialog").boundingBox();
+      assert.ok(box.x >= 0 && box.y >= 0 && box.x + box.width <= width && box.y + box.height <= height);
+      assert.ok((await el("mobile-tabs").boundingBox()).height > 80, "short screens retain a scrollable tab list");
+      await el("close-tabs").tap();
+    }
+    await el("open-tabs").tap();
+    await page.setViewportSize({ width: 1440, height: 1000 });
+    await el("tabs-dialog").waitFor({ state: "hidden" });
+    assert.equal(await el("open-tabs").isVisible(), false);
+    assert.equal(await el("session-tabs").isVisible(), true, "desktop keeps its tab strip");
+    await page.locator(`.session-tab[data-id="${ids[2]}"] .session-tab-select`).click(); await ready();
+    assert.equal(creations(), created, "switching and closing tabs never starts sessions");
+    assert.equal(sessions.has(ids[0]) && sessions.has(ids[7]), true, "closed tabs leave Pi sessions running");
+    assert.deepEqual(errors, []);
+    console.log("Mobile tabs: PASS 320/390px and landscape, readable scrollable sheet, touch targets, draft-preserving switch, current-tab no-op, close/focus/Escape/backdrop, desktop unchanged");
+  } finally { await context.close(); }
+}
+
 try {
-  if (recoveryOnly) await recoverySmoke();
+  if (tabsOnly) await tabsSmoke();
+  else if (recoveryOnly) await recoverySmoke();
   else if (responsiveOnly) await responsiveSmoke();
   else for (const [label, viewport] of [["desktop", { width: 1440, height: 1000 }], ["mobile", { width: 390, height: 844 }]]) {
     const context = await browser.newContext({ viewport, isMobile: label === "mobile", hasTouch: label === "mobile", deviceScaleFactor: 1 });
@@ -1739,7 +1822,7 @@ try {
     } finally { await context.close(); }
   }
   assert.deepEqual(serverErrors, []);
-  if (!responsiveOnly && !recoveryOnly && process.env.SETTINGS_ONLY !== "1" && process.env.FOLDERS_TABS_ONLY !== "1") console.log(`Screenshots: ${join(output, "pi-workspace-desktop.png")} and ${join(output, "pi-workspace-mobile.png")}`);
+  if (!responsiveOnly && !recoveryOnly && !tabsOnly && process.env.SETTINGS_ONLY !== "1" && process.env.FOLDERS_TABS_ONLY !== "1") console.log(`Screenshots: ${join(output, "pi-workspace-desktop.png")} and ${join(output, "pi-workspace-mobile.png")}`);
 } finally {
   await browser.close(); server.closeAllConnections(); await new Promise((resolve) => server.close(resolve));
 }
