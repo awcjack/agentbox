@@ -25,120 +25,110 @@ function harness() {
   };
   vm.createContext(sandbox);
   vm.runInContext(source.slice(source.indexOf("function defaultThinkingLevels("), source.indexOf('$("hide-profile-section").addEventListener'))
-    + source.slice(source.indexOf('$("default-thinking").addEventListener'), source.indexOf('$("save-default-model").addEventListener')), sandbox);
+    + source.slice(source.indexOf('for (const id of ["default-model", "default-thinking", "default-auto"])'), source.indexOf('$("save-subagent-cap").addEventListener')), sandbox);
   sandbox.refreshSettings = (ctx) => {
     sandbox.ctx = ctx;
     vm.runInContext(`{ ${source.slice(source.indexOf('      const supported = ctx.commands?.some'), source.indexOf('      const subagentsSupported ='))} }`, sandbox);
   };
   return sandbox;
 }
-test("saved model and thinking selectors share a responsive row", () => {
+const models = [{ provider: "Provider", id: "Org/Target" }, { provider: "p", id: "other" }];
+function context(defaultModel = { model: models[0], thinkingLevel: "high", auto: true }) {
+  return { record: { models }, meta: { nativeSessionId: "native", defaultModel }, commands: [{ name: "agentbox-defaults" }], state: {} };
+}
+test("concise defaults UI keeps model and thinking adjacent with one save action", () => {
   const html = readFileSync(new URL("./index.html", import.meta.url), "utf8");
   const css = readFileSync(new URL("./styles.css", import.meta.url), "utf8");
-  assert.match(html, /<div class="default-model-fields">\s*<div>\s*<label for="default-model">[^<]+<\/label>\s*<select id="default-model"><\/select>\s*<\/div>\s*<div>\s*<label for="default-thinking">Default thinking<\/label>\s*<select id="default-thinking" aria-describedby="default-thinking-help"><\/select>\s*<\/div>\s*<\/div>/);
+  assert.match(html, /<div class="default-model-fields">\s*<div>\s*<label for="default-model">Model<\/label>\s*<select id="default-model"><\/select>\s*<\/div>\s*<div>\s*<label for="default-thinking">Thinking<\/label>\s*<select id="default-thinking"><\/select>\s*<\/div>\s*<\/div>/);
   assert.match(css, /\.default-model-fields\{display:grid;grid-template-columns:minmax\(0,1fr\) 120px;align-items:end;gap:12px\}/);
   assert.match(css, /@media\(max-width:420px\)\{\.default-model-fields\{grid-template-columns:minmax\(0,1fr\);gap:0\}\}/);
+  assert.match(html, /For new sessions only\./);
+  assert.match(html, /Auto approves asks; denials still apply\./);
+  assert.deepEqual([...html.matchAll(/id="(save-default[^"]*)"/g)].map(m => m[1]), ["save-defaults"]);
+  assert.doesNotMatch(html, /settings-default-model|settings-model|show-defaults|default-thinking-help/);
 });
-test("Settings picker includes provider identity and saves directly without set_model", () => {
-  const h = harness();
-  const ctx = { record: { models: [
-    { provider: "openai-codex", id: "Target" },
-    { provider: "codex-work", id: "Org/Target" },
-  ] }, meta: { defaultModel: { scope: "global", model: { provider: "codex-work", id: "Org/Target" } } } };
-  h.settingsTarget = { ctx };
-  h.renderDefaultModels(ctx);
-  assert.equal(h.$("default-model").value, "codex-work/Org/Target");
-  assert.deepEqual(Array.from(h.$("default-model").children, option => option.value), ["", "openai-codex/Target", "codex-work/Org/Target"]);
-  h.$("save-selected-default-model").handler();
-  assert.deepEqual(h.calls, [["agentbox-defaults", "model codex-work/Org/Target"]]);
-  for (const value of ["", "missing/model", "codex-work/Org/Target extra"]) {
-    h.$("default-model").value = value;
-    h.$("save-selected-default-model").handler();
-  }
-  assert.equal(h.calls.length, 1, "only a catalog selection can be dispatched");
-});
-test("opening Settings keeps the modal open without sending a defaults prompt", async () => {
-  for (const commands of [undefined, [{ name: "agentbox-defaults" }]]) {
-    const h = harness();
-    h.current = { record: { models: [] }, meta: { nativeSessionId: "native" }, commands };
-    await h.$("settings").handler();
-    assert.equal(h.$("settings-dialog").open, true);
-    assert.equal(h.settingsTarget.ctx, h.current);
-    assert.equal(h.calls.length, 0, "opening settings never sends a prompt or triggers a status notification");
+test("opening settings initializes all saved values without any prompt", async () => {
+  for (const auto of [true, false, undefined]) {
+    for (const commands of [undefined, [{ name: "agentbox-defaults" }]]) {
+      const h = harness();
+      h.current = context({ model: models[0], thinkingLevel: "max", auto });
+      h.current.commands = commands;
+      await h.$("settings").handler();
+      assert.equal(h.$("settings-dialog").open, true);
+      assert.equal(h.$("default-model").value, "Provider/Org/Target");
+      assert.equal(h.$("default-thinking").value, "max");
+      assert.equal(h.$("default-auto").value, auto === undefined ? "" : auto ? "on" : "off");
+      assert.equal(h.calls.length, 0);
+    }
   }
 });
-test("saved model and thinking appear together without using live session state", () => {
+test("save dispatches one atomic command preserving provider case and slash IDs", async () => {
   const h = harness();
-  for (const [defaultModel, expected] of [
-    [{ model: { provider: "p", id: "saved" }, thinkingLevel: "high" }, "Saved default: p/saved · Thinking: high"],
-    [{ model: null, thinkingLevel: null }, "Saved default: unset (Pi chooses) · Thinking: unset (Pi chooses)"],
-    [{ model: { provider: "p", id: "legacy" } }, "Saved default: p/legacy · Thinking: unknown"],
-    [undefined, "Saved default: unknown · Thinking: unknown"],
+  h.current = context();
+  await h.$("settings").handler();
+  h.$("save-defaults").handler();
+  assert.deepEqual(h.calls, [["agentbox-defaults", "save Provider/Org/Target high on"]]);
+  for (const [id, values] of [
+    ["default-model", ["", "missing/model", "Provider/Org/Target extra", "Provider/Org/Target\n/status"]],
+    ["default-thinking", ["", "HIGH", "future", "high extra"]],
+    ["default-auto", ["", "unknown", "on extra"]],
   ]) {
-    h.renderDefaultModelStatus({ meta: { defaultModel }, state: { model: { provider: "live", id: "current" }, thinkingLevel: "low" } });
-    assert.equal(h.$("settings-default-model").textContent, expected);
+    const original = h.$(id).value;
+    for (const value of values) {
+      h.$(id).value = value;
+      h.$("save-defaults").handler();
+      h.refreshSettings(h.current);
+      assert.equal(h.$("save-defaults").disabled, true);
+    }
+    h.$(id).value = original;
   }
+  assert.equal(h.calls.length, 1);
+  assert.deepEqual(h.current.state, {});
 });
-test("unknown saved default never falls back to the session's active model", () => {
-  const h = harness();
-  h.renderDefaultModels({ record: { models: [{ provider: "p", id: "m" }] }, meta: {}, state: { model: { provider: "p", id: "m" } } });
-  assert.equal(h.$("default-model").value, "");
-});
-test("saved thinking initializes independently of the live model and has no fallback", async () => {
-  for (const saved of ["off", "minimal", "low", "medium", "high", "xhigh", "max", null, undefined, "future-level"]) {
+test("unknown or unset metadata never falls back to live settings", async () => {
+  for (const saved of [undefined, { model: null, thinkingLevel: null }, { thinkingLevel: "future" }]) {
     const h = harness();
-    h.current = { record: { models: [] }, meta: { nativeSessionId: "native", defaultModel: { thinkingLevel: saved } },
-      state: { thinkingLevel: "medium" }, thinkingCatalog: { levels: ["medium"] } };
+    h.current = context(saved);
+    // Avoid the fixture's default argument when testing absent metadata.
+    h.current.meta.defaultModel = saved;
+    h.current.state = { model: models[0], thinkingLevel: "high" };
     await h.$("settings").handler();
-    const known = ["off", "minimal", "low", "medium", "high", "xhigh", "max"].includes(saved);
-    assert.equal(h.$("default-thinking").value, known ? saved : "");
-    assert.deepEqual(Array.from(h.$("default-thinking").children, option => option.value),
-      ["", "off", "minimal", "low", "medium", "high", "xhigh", "max"]);
+    h.refreshSettings(h.current);
+    for (const id of ["default-model", "default-thinking", "default-auto"]) assert.equal(h.$(id).value, "");
+    assert.equal(h.$("save-defaults").disabled, true);
+    h.$("save-defaults").handler();
     assert.equal(h.calls.length, 0);
   }
 });
-test("saving default thinking dispatches only whitelisted defaults commands, never live settings", () => {
-  const h = harness();
-  const state = { thinkingLevel: "low", model: { provider: "p", id: "live" } };
-  h.current = { state, thinkingCatalog: { levels: ["low"] } };
-  for (const level of ["off", "minimal", "low", "medium", "high", "xhigh", "max"]) {
-    h.$("default-thinking").value = level;
-    h.$("save-default-thinking").handler();
-  }
-  assert.deepEqual(h.calls, ["off", "minimal", "low", "medium", "high", "xhigh", "max"].map(level => ["agentbox-defaults", `thinking ${level}`]));
-  for (const value of ["", "unknown", "HIGH", "high extra", "high\n/status"]) {
-    h.$("default-thinking").value = value;
-    h.$("save-default-thinking").handler();
-  }
-  assert.equal(h.calls.length, 7);
-  assert.deepEqual(state, { thinkingLevel: "low", model: { provider: "p", id: "live" } });
-});
-test("Settings refresh preserves thinking draft and gates controls; reopen loads saved value", async () => {
-  const h = harness();
-  const ctx = h.current = { record: { models: [] }, commands: [{ name: "agentbox-defaults" }],
-    meta: { nativeSessionId: "native", defaultModel: { thinkingLevel: "high" } }, state: {} };
+test("refresh preserves all drafts; reopen reads saved metadata; busy and unsupported lock controls", async () => {
+  const h = harness(), ctx = h.current = context();
   await h.$("settings").handler();
-  h.$("default-thinking").value = "max";
-  ctx.meta.defaultModel.thinkingLevel = "low";
+  h.$("default-model").value = "p/other";
+  h.$("default-thinking").value = "low";
+  h.$("default-auto").value = "off";
+  ctx.meta.defaultModel = { model: models[0], thinkingLevel: "max", auto: true };
+  h.renderDefaultModels(ctx);
   h.refreshSettings(ctx);
-  assert.equal(h.$("default-thinking").value, "max");
-  assert.equal(h.$("save-default-thinking").disabled, false);
+  assert.equal(h.$("default-model").value, "p/other");
+  assert.equal(h.$("default-thinking").value, "low");
+  assert.equal(h.$("default-auto").value, "off");
+  assert.equal(h.$("save-defaults").disabled, false);
   for (const commands of [undefined, []]) {
     ctx.commands = commands;
     h.refreshSettings(ctx);
-    assert.equal(h.$("default-thinking").disabled, true);
-    assert.equal(h.$("save-default-thinking").disabled, true);
+    for (const id of ["default-model", "default-thinking", "default-auto", "save-defaults"]) assert.equal(h.$(id).disabled, true);
   }
   ctx.commands = [{ name: "agentbox-defaults" }];
   ctx.record.settingsBusy = true;
   h.refreshSettings(ctx);
-  assert.equal(h.$("save-default-thinking").disabled, true);
+  for (const id of ["default-model", "default-thinking", "default-auto", "save-defaults"]) assert.equal(h.$(id).disabled, true);
   ctx.record.settingsBusy = false;
-  h.$("default-thinking").value = "";
-  h.refreshSettings(ctx);
-  assert.equal(h.$("default-thinking").disabled, false);
-  assert.equal(h.$("save-default-thinking").disabled, true);
+  h.$("default-model").value = "";
+  h.renderDefaultModels(ctx);
+  assert.equal(h.$("default-model").value, "", "blank model draft is not replaced on refresh");
   await h.$("settings").handler();
-  assert.equal(h.$("default-thinking").value, "low");
+  assert.equal(h.$("default-model").value, "Provider/Org/Target");
+  assert.equal(h.$("default-thinking").value, "max");
+  assert.equal(h.$("default-auto").value, "on");
   assert.equal(h.calls.length, 0);
 });

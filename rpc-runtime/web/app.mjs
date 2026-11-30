@@ -192,16 +192,12 @@ function updateControls() {
     } else {
       const supported = ctx.commands?.some((command) => command.name === "agentbox-defaults");
       const disabled = !supported || !canChangeConversation(ctx) || ctx.record.settingsBusy;
-      for (const id of ["save-default-model", "save-selected-default-model", "default-model", "default-thinking", "save-default-thinking", "save-default-auto", "show-defaults", "default-auto"]) $(id).disabled = disabled;
-      $("save-default-model").disabled ||= !ctx.state.model;
-      $("save-selected-default-model").disabled ||= !$("default-model").value;
-      $("save-default-thinking").disabled ||= !defaultThinkingLevels().includes($("default-thinking").value);
-      renderDefaultModelStatus(ctx);
+      for (const id of ["save-defaults", "default-model", "default-thinking", "default-auto"]) $(id).disabled = disabled;
+      $("save-defaults").disabled ||= !validDefaultSettings(ctx);
       const subagentsSupported = ctx.commands?.some((command) => command.name === "agentbox-subagents");
       for (const id of ["subagent-cap", "save-subagent-cap", "reset-subagent-cap", "show-subagent-cap"]) $(id).disabled = !subagentsSupported || !canChangeConversation(ctx) || ctx.record.settingsBusy;
       $("subagent-help").textContent = ctx.commandLoading ? "Checking command support..." : subagentsSupported ? "Status and results appear in session notifications. No chat draft or attachments are sent." : ctx.commandError || "This Pi process does not register /agentbox-subagents. Start a new session with the updated extension. Nothing will be sent to the model.";
-      $("settings-model").textContent = `Current model: ${ctx.state.model ? `${ctx.state.model.provider}/${ctx.state.model.id}` : "unavailable"}`;
-      $("settings-help").textContent = ctx.commandLoading ? "Checking command support..." : supported ? "Results appear in the session's notifications. No chat draft or attachments are sent." : ctx.commandError || "This Pi process does not register /agentbox-defaults. Deploy the updated policy extension and start a new session. Nothing will be sent to the model.";
+      $("settings-help").textContent = ctx.commandLoading ? "Checking command support..." : supported ? "" : "Defaults unavailable. Start a new session with the updated extension.";
     }
   }
   const streaming = Boolean(ctx?.state.isStreaming);
@@ -2346,13 +2342,14 @@ function renderDefaultThinking(ctx) {
   }
   root.value = defaultThinkingLevels().includes(saved) ? saved : "";
 }
-function renderDefaultModelStatus(ctx) {
-  const saved = ctx.meta.defaultModel;
-  const model = saved ? saved.model ? `${saved.model.provider}/${saved.model.id}` : "unset (Pi chooses)" : "unknown";
-  const thinking = saved?.thinkingLevel === null ? "unset (Pi chooses)" : saved?.thinkingLevel ?? "unknown";
-  $("settings-default-model").textContent = `Saved default: ${model} · Thinking: ${thinking}`;
+function validDefaultSettings(ctx) {
+  const model = $("default-model").value;
+  return Boolean(ctx?.record.models.some((item) => `${item.provider}/${item.id}` === model))
+    && !/\s/.test(model)
+    && defaultThinkingLevels().includes($("default-thinking").value)
+    && ["on", "off"].includes($("default-auto").value);
 }
-function renderDefaultModels(ctx) {
+function renderDefaultModels(ctx, initialize = false) {
   const root = $("default-model"), previous = root.value;
   root.replaceChildren(element("option", "", "Select a model"));
   root.firstChild.value = "";
@@ -2362,20 +2359,20 @@ function renderDefaultModels(ctx) {
     root.append(option);
   }
   const saved = ctx.meta.defaultModel?.model;
-  root.value = previous || (saved ? `${saved.provider}/${saved.id}` : "");
+  root.value = initialize ? (saved ? `${saved.provider}/${saved.id}` : "") : previous;
 }
 $("settings").addEventListener("click", async () => {
   const ctx = current;
   if (!canChangeConversation(ctx) || ctx.record.settingsBusy) return;
   settingsTarget = { ctx, nativeId: ctx.meta.nativeSessionId };
   drawer(false);
-  $("default-auto").value = "off";
+  $("default-auto").value = typeof ctx.meta.defaultModel?.auto === "boolean" ? (ctx.meta.defaultModel.auto ? "on" : "off") : "";
   $("default-model").value = "";
   $("subagent-cap").value = "";
   $("model-visibility-search").value = "";
   $("model-visibility-status").textContent = "";
   renderModelVisibility(ctx);
-  renderDefaultModels(ctx);
+  renderDefaultModels(ctx, true);
   // Initialize only on open; metadata/catalog refreshes must preserve this draft.
   renderDefaultThinking(ctx);
   $("settings-dialog").showModal();
@@ -2433,19 +2430,12 @@ $("fast-mode").addEventListener("click", () => {
   const target = { ctx, nativeId: ctx.meta.nativeSessionId };
   return runSettingsCommand("fast", ctx.meta.fastMode?.enabled ? "off" : "on", target);
 });
-$("default-thinking").addEventListener("change", updateControls);
-$("save-default-thinking").addEventListener("click", () => {
-  const value = $("default-thinking").value;
-  if (defaultThinkingLevels().includes(value)) runSettingsCommand("agentbox-defaults", `thinking ${value}`);
+for (const id of ["default-model", "default-thinking", "default-auto"]) $(id).addEventListener("change", updateControls);
+$("save-defaults").addEventListener("click", () => {
+  if (validDefaultSettings(settingsTarget?.ctx)) {
+    runSettingsCommand("agentbox-defaults", `save ${$("default-model").value} ${$("default-thinking").value} ${$("default-auto").value}`);
+  }
 });
-$("default-model").addEventListener("change", updateControls);
-$("save-selected-default-model").addEventListener("click", () => {
-  const value = $("default-model").value;
-  if (settingsTarget?.ctx.record.models.some((model) => `${model.provider}/${model.id}` === value)) runSettingsCommand("agentbox-defaults", `model ${value}`);
-});
-$("save-default-model").addEventListener("click", () => runSettingsCommand("agentbox-defaults", "model current"));
-$("save-default-auto").addEventListener("click", () => runSettingsCommand("agentbox-defaults", $("default-auto").value === "on" ? "auto on" : "auto off"));
-$("show-defaults").addEventListener("click", () => runSettingsCommand("agentbox-defaults", "status"));
 
 $("save-subagent-cap").addEventListener("click", () => {
   const input = $("subagent-cap"), value = input.value;
@@ -2793,7 +2783,7 @@ function logout(message = "", { clearRemembered = true, clearNavigation = true }
   deleteDenied = false; endTarget = null; $("end-dialog").close();
   $("delete-folder-dialog").close(); $("delete-folder-description").textContent = "";
   conversationTarget = null; $("conversation-action-dialog").close(); $("copy-dialog").close();
-  settingsTarget = null; $("settings-dialog").close(); $("settings-model").textContent = ""; $("settings-help").textContent = "";
+  settingsTarget = null; $("settings-dialog").close(); $("settings-help").textContent = "";
   $("copy-text").value = ""; $("conversation-action-preview").textContent = "";
   $("create-session").disabled = false; $("end-description").textContent = "";
   $("token").value = ""; $("prompt").value = ""; $("image-files").value = ""; $("new-name").value = "";

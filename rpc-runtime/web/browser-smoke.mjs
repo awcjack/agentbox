@@ -34,7 +34,7 @@ function conversationSnapshot(session) {
 }
 let tick = Date.now(), directoryBrowseCalls = 0;
 const json = (response, status, value) => { response.writeHead(status, { "Content-Type": "application/json", "Cache-Control": "no-store" }); response.end(JSON.stringify(value)); };
-const meta = (session) => ({ defaultModel: { scope: "global", model: session.defaultModel || models[1], thinkingLevel: "high" }, id: session.id, name: session.name, nativeSessionId: session.nativeSessionId, folder: serverFolders.get(session.nativeSessionId), conversationReplacing: Boolean(session.conversationReplacing), profile: "default", cwd: "/workspace/project", status: "running", activity: session.pendingUi.some((item) => ["confirm", "select"].includes(item.method)) ? "waiting_action" : session.pendingUi.length ? "waiting_reply" : session.streaming ? "running" : "idle", latestEventId: session.cursor, settledEventId: session.settledEventId ?? null, fastMode: session.fastMode === undefined ? { available: true, enabled: false } : session.fastMode, autoMode: session.autoMode === undefined ? { available: true, enabled: false } : session.autoMode, pendingUi: session.pendingUi, createdAt: session.modifiedAt, lastActivityAt: session.modifiedAt });
+const meta = (session) => ({ defaultModel: { scope: "global", model: session.defaultModel || models[1], thinkingLevel: session.defaultThinking || "high", ...(session.legacyDefaults ? {} : { auto: session.defaultAuto ?? false }) }, id: session.id, name: session.name, nativeSessionId: session.nativeSessionId, folder: serverFolders.get(session.nativeSessionId), conversationReplacing: Boolean(session.conversationReplacing), profile: "default", cwd: "/workspace/project", status: "running", activity: session.pendingUi.some((item) => ["confirm", "select"].includes(item.method)) ? "waiting_action" : session.pendingUi.length ? "waiting_reply" : session.streaming ? "running" : "idle", latestEventId: session.cursor, settledEventId: session.settledEventId ?? null, fastMode: session.fastMode === undefined ? { available: true, enabled: false } : session.fastMode, autoMode: session.autoMode === undefined ? { available: true, enabled: false } : session.autoMode, pendingUi: session.pendingUi, createdAt: session.modifiedAt, lastActivityAt: session.modifiedAt });
 function emit(session, event) {
   const frame = `id: ${++session.cursor}\nevent: pi\ndata: ${JSON.stringify(event)}\n\n`;
   session.events.push({ id: session.cursor, frame });
@@ -220,7 +220,10 @@ const server = createServer(async (request, response) => {
       const pending = session.pendingUi.find((request) => request.id === body.id);
       calls.push({ id: session.id, ui: body });
       if (!pending) return json(response, 404, { error: { code: "ui_request_not_found", message: "pending extension UI request not found" } });
-      if (pending.title === "Enable auto by default?" && body.confirmed) session.defaultAuto = true;
+      if (pending.title === "Enable auto by default?") {
+        if (body.confirmed) Object.assign(session, session.pendingDefaults);
+        delete session.pendingDefaults;
+      }
       resolveUi(session, body.id);
       if (pending?.method === "select" && body.value === "2. Other (type an answer)") requestUi(session, { method: "input", title: pending.title, placeholder: "Type your answer" });
       return json(response, 202, { accepted: true });
@@ -283,9 +286,15 @@ const server = createServer(async (request, response) => {
         if (session.rejectDefaults) return json(response, 403, { error: { code: "command_forbidden", message: "Defaults prompt forbidden" } });
         assert.deepEqual(Object.keys(body).sort(), ["message", "type"], "settings sends no draft/images or queue behavior");
         if (session.holdDefaults) await new Promise((resolve) => { session.releaseDefaults = resolve; });
-        if (body.message.endsWith("model current")) session.defaultModel = structuredClone(session.model);
-        else if (body.message.endsWith("auto off")) session.defaultAuto = false;
-        else if (body.message.endsWith("auto on")) requestUi(session, { method: "confirm", title: "Enable auto by default?", message: "Future sessions automatically approve asks. Current session unchanged." });
+        const match = /^\/agentbox-defaults save (\S+) (off|minimal|low|medium|high|xhigh|max) (on|off)$/.exec(body.message);
+        assert.ok(match, "one combined defaults command");
+        const model = models.find((model) => `${model.provider}/${model.id}` === match[1]);
+        assert.ok(model, "saved model comes from catalog");
+        const defaults = { defaultModel: structuredClone(model), defaultThinking: match[2], defaultAuto: match[3] === "on" };
+        if (defaults.defaultAuto) {
+          session.pendingDefaults = defaults;
+          requestUi(session, { method: "confirm", title: "Enable auto by default?", message: "Future sessions automatically approve asks. Current session unchanged." });
+        } else Object.assign(session, defaults);
         emit(session, { type: "extension_ui_request", method: "notify", message: "Global defaults: current session unchanged.", notifyType: "info" });
       } else if (session.streaming) {
         session.queued.push(body.message);
@@ -1039,6 +1048,13 @@ try {
       await until(() => page.locator("#auto-mode").getAttribute("aria-pressed").then((value) => value === "false"), "auto off confirmed");
       assert.deepEqual(calls.filter((call) => call.id === session.id && call.auto).map((call) => call.auto.enabled), [true, false]);
       const openSettings = async () => {
+        // Deliver saved defaults metadata before opening; opening itself must not
+        // dispatch a status command or wait for any authorization prompt.
+        const refreshed = page.waitForResponse((response) => response.request().method() === "GET"
+          && new URL(response.url()).pathname === `/v1/sessions/${session.id}`);
+        emit(session, { type: "extension_ui_request", method: "setStatus", statusKey: "agentbox-default-model", statusText: "updated" });
+        await (await refreshed).finished();
+        await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
         if (label === "mobile") await page.locator("#open-drawer").click();
         await page.locator("#settings").click();
         await page.locator("#settings-dialog").waitFor();
@@ -1087,10 +1103,11 @@ try {
       await until(() => page.locator("#fast-mode").isEnabled(), "fast support restored");
       const defaultsOnOpen = calls.filter((call) => call.command?.message?.startsWith("/agentbox-defaults")).length;
       await openSettings();
-      await until(() => page.locator("#save-default-model").isEnabled(), "settings ready without a defaults prompt");
+      await until(() => page.locator("#save-defaults").isEnabled(), "settings ready without a defaults prompt");
       assert.equal(await page.locator("#settings-dialog").isVisible(), true);
       assert.equal(calls.filter((call) => call.command?.message?.startsWith("/agentbox-defaults")).length, defaultsOnOpen);
-      assert.equal(await page.locator("#settings-default-model").textContent(), "Saved default: fixture/pi-reasoning · Thinking: high");
+      assert.equal(await page.locator("#default-thinking").inputValue(), "high");
+      assert.equal(await page.locator("#default-auto").inputValue(), "off");
       assert.equal(await page.locator("#default-model").inputValue(), "fixture/pi-reasoning");
       assert.equal(await page.locator("#settings-dialog #fast-mode").count(), 0);
       const rows = page.locator("#model-visibility-list label");
@@ -1117,9 +1134,11 @@ try {
       await page.locator("#image-files").setInputFiles({ name: "settings-draft.png", mimeType: "image/png", buffer: Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jJ1sAAAAASUVORK5CYII=", "base64") });
       await page.locator(".attachment img").waitFor();
       await openSettings();
-      await until(() => page.locator("#save-default-model").isEnabled(), "defaults command discovered");
+      await until(() => page.locator("#save-defaults").isEnabled(), "defaults command discovered");
+      await page.locator("#default-model").selectOption(`${originalModel.provider}/${originalModel.id}`);
+      await page.locator("#default-thinking").selectOption("max");
       session.holdDefaults = true;
-      await page.locator("#save-default-model").click();
+      await page.locator("#save-defaults").click();
       await until(() => session.releaseDefaults, "defaults prompt in flight");
       for (const id of ["settings", "model", "auto-mode", "fast-mode", "send"]) assert.equal(await page.locator(`#${id}`).isDisabled(), true, `${id} is locked while saving defaults`);
       const defaultsSent = calls.filter((call) => call.command?.message?.startsWith("/agentbox-defaults")).length;
@@ -1128,26 +1147,38 @@ try {
       session.holdDefaults = false; session.releaseDefaults();
       await until(() => session.defaultModel, "default model saved");
       assert.deepEqual(session.defaultModel, originalModel);
+      assert.equal(session.defaultThinking, "max");
+      assert.equal(session.defaultAuto, false);
+      assert.equal(calls.filter((call) => call.command?.message?.startsWith("/agentbox-defaults")).length, defaultsOnOpen + 1, "one save sends only one command");
       await openSettings();
+      await page.locator("#default-model").selectOption("fixture/pi-reasoning");
+      await page.locator("#default-thinking").selectOption("low");
       await page.locator("#default-auto").selectOption("on");
-      await page.locator("#save-default-auto").click();
+      await page.locator("#save-defaults").click();
       await page.locator(".approval").waitFor();
       assert.equal(await page.locator("#settings-dialog").isVisible(), false, "modal does not obscure confirmation");
       assert.equal(await page.locator("#settings").isDisabled(), true, "cannot launch concurrent settings with pending UI");
       await page.locator(".approval button", { hasText: "Decline" }).click();
       await until(() => session.pendingUi.length === 0, "auto declined");
-      assert.notEqual(session.defaultAuto, true);
+      assert.equal(session.defaultAuto, false);
+      assert.deepEqual(session.defaultModel, originalModel, "declining saves no model change");
+      assert.equal(session.defaultThinking, "max", "declining saves no thinking change");
       await openSettings();
       await page.locator("#default-auto").selectOption("on");
-      await page.locator("#save-default-auto").click();
+      await page.locator("#save-defaults").click();
       await page.locator(".approval .approve").click();
       await until(() => session.defaultAuto === true, "default auto confirmed");
       await openSettings();
-      await page.locator("#save-default-auto").click();
+      assert.equal(await page.locator("#default-auto").inputValue(), "on", "saved true initializes as on");
+      await page.locator("#default-auto").selectOption("off");
+      await page.locator("#save-defaults").click();
       await until(() => session.defaultAuto === false, "default auto off");
+      session.legacyDefaults = true;
       await openSettings();
-      await page.locator("#show-defaults").click();
-      await until(() => calls.some((call) => call.id === session.id && call.command?.message === "/agentbox-defaults status"), "saved defaults requested");
+      assert.equal(await page.locator("#default-auto").inputValue(), "", "legacy metadata does not imply off");
+      assert.equal(await page.locator("#save-defaults").isDisabled(), true);
+      await page.locator("#close-settings").click();
+      session.legacyDefaults = false;
       assert.deepEqual(session.model, originalModel); assert.deepEqual(session.autoMode, originalAuto);
       assert.equal(session.streaming, false); assert.equal(session.messages.length, 0);
       assert.equal(await page.locator("#prompt").inputValue(), "Keep my settings draft");
@@ -1208,11 +1239,11 @@ try {
         assert.equal(subagentCalls().length, beforeStale, "stale modal cannot target replacement branch");
         session.noDefaults = true; await refreshCatalog(); await openSettings();
         await until(() => page.locator("#show-subagent-cap").isEnabled(), "subagents supported independently of defaults");
-        assert.equal(await page.locator("#show-defaults").isDisabled(), true);
+        assert.equal(await page.locator("#save-defaults").isDisabled(), true);
         await page.locator("#close-settings").click();
         session.noSubagents = true; await refreshCatalog(); await openSettings();
-        await until(() => page.locator("#settings-help").textContent().then((text) => text.includes("does not register")), "old extension fails closed");
-        for (const id of ["save-default-model", "save-default-auto", "show-defaults"]) assert.equal(await page.locator(`#${id}`).isDisabled(), true);
+        await until(() => page.locator("#settings-help").textContent().then((text) => text.includes("Defaults unavailable")), "old extension fails closed");
+        for (const id of ["save-defaults", "default-model", "default-thinking", "default-auto"]) assert.equal(await page.locator(`#${id}`).isDisabled(), true);
         await until(() => page.locator("#subagent-help").textContent().then((text) => text.includes("does not register")), "unsupported subagents fail closed");
         const beforeUnsupported = subagentCalls().length;
         for (const id of ["save-subagent-cap", "reset-subagent-cap", "show-subagent-cap"]) {
@@ -1223,10 +1254,10 @@ try {
         await page.locator("#settings-dialog").press("Escape");
         assert.equal(await page.locator("#settings-dialog").isVisible(), false);
         session.noDefaults = false; await refreshCatalog(); await openSettings();
-        await until(() => page.locator("#show-defaults").isEnabled(), "discovery retried");
+        await until(() => page.locator("#save-defaults").isEnabled(), "discovery retried");
         session.rejectDefaults = true;
         const beforeFailure = calls.filter((call) => call.id === session.id && call.command?.type === "prompt").length;
-        await page.locator("#show-defaults").click();
+        await page.locator("#save-defaults").click();
         await until(() => page.locator("#notice-text").textContent().then((text) => text.includes("Defaults prompt forbidden")), "permission error visible");
         assert.equal(await page.locator("#settings").isDisabled(), true);
         await page.waitForTimeout(300);

@@ -72,27 +72,21 @@ Open **Settings** in the session sidebar (the sessions drawer on mobile) with an
 idle, writable session selected. The dialog uses the policy extension's existing
 `/agentbox-defaults` command; it never writes settings files itself:
 
-- Opening Settings shows the full dialog without sending a defaults command or
-  posting a status notification. The Default model section displays the **saved
-  global default model and thinking level**, separately from the current session
-  model. Unknown metadata is not treated as an unset default.
-- **Save selected default model** sends `model <provider>/<id>` from the model
-  picker, without changing the current session. **Use current model as default**
-  remains available and sends `model current`.
-- **Save default thinking** sends `thinking <level>` with one of `off`, `minimal`,
-  `low`, `medium`, `high`, `xhigh`, or `max`. The picker initializes from the saved
-  global thinking level, not live session state. Unknown/unset values show a
-  placeholder, never a medium fallback; select a level before saving. Choices are
-  independent of the live model's supported-level catalog because the saved model
-  may differ. Refreshes preserve the selection while Settings is open; reopening
-  loads the saved value again. Saving does not change the live model or thinking.
-- **Save default auto** sends `auto off` or `auto on`. On requires the extension's
-  explicit confirmation, shown in the normal agent-request UI after the dialog
-  closes. Cancelling or declining does not enable the default.
-- **Show saved defaults** sends `status`; the extension reports saved values in
-  the session notification after closing Settings, and refreshes the saved-model
-  metadata for the next open. The dialog's auto selector is a proposed value, not
-  an indication of the saved default. RPC acceptance alone is not proof of saving.
+- Opening Settings initializes **Model**, **Thinking**, and **Auto** from saved
+  metadata without sending any command. Unknown/unset values require an explicit
+  selection; older metadata without auto never silently selects Off.
+- **Save defaults** sends one atomic
+  `/agentbox-defaults save <provider>/<id> <thinking> <on|off>` command after all
+  three inputs are valid. Model/provider case and slash-containing IDs are kept.
+  Thinking offers `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, and `max`,
+  independently of the live model's supported levels.
+- Refreshes preserve all selections while Settings is open; reopening loads saved
+  metadata again. Saving does not change the live session's model, thinking, or auto.
+- Auto approves asks; denials still apply. Saving On requires the extension's
+  broad-authorization confirmation after the dialog closes. Cancelling or declining
+  saves none of the three values. RPC acceptance alone is not proof of saving.
+- Legacy per-setting and status CLI commands remain available in the extension,
+  but the dialog uses only the combined save.
 
 These defaults are global across projects sharing the Pi agent directory, not
 project-specific. They apply to future fresh sessions, not changes to the

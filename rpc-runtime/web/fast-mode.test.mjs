@@ -48,7 +48,7 @@ function harness() {
   };
   vm.createContext(sandbox);
   vm.runInContext(source.slice(source.indexOf('function canWrite('), source.indexOf('function canExportConversation('))
-    + source.slice(source.indexOf('async function runSettingsCommand('), source.indexOf('$("save-default-model").addEventListener')), sandbox);
+    + source.slice(source.indexOf('async function runSettingsCommand('), source.indexOf('for (const id of ["default-model", "default-thinking", "default-auto"])')), sandbox);
   sandbox.click = () => nodes.get('fast-mode').click();
   return sandbox;
 }
@@ -88,5 +88,38 @@ test("actual fast click rejects busy, read-only, unknown, unavailable and refres
   for (const guard of guards) {
     const h = harness(), a = session("a"); h.current = a; guard(h, a);
     await h.click(); assert.equal(h.calls.length, 0);
+  }
+});
+test("combined defaults closes Settings before dispatch, locks writes and preserves composer draft", async () => {
+  const h = harness(), a = session("a");
+  h.current = a;
+  a.commands = [{ name: "agentbox-defaults" }];
+  h.settingsTarget = { ctx: a, nativeId: "a" };
+  let closed = false, release;
+  h.$("settings-dialog").close = () => { closed = true; h.settingsTarget = null; };
+  h.rpc = async (ctx, body, write, nativeId) => {
+    assert.equal(closed, true, "confirmation must not be obscured by Settings");
+    assert.equal(a.record.settingsBusy, true);
+    assert.equal(a.record.sending, true);
+    h.calls.push({ ctx, body, write, nativeId });
+    await new Promise((resolve) => { release = resolve; });
+  };
+  const saving = h.runSettingsCommand("agentbox-defaults", "save Provider/Org/Target max on");
+  assert.equal(h.calls.length, 1);
+  assert.equal(h.calls[0].nativeId, "a");
+  assert.equal(JSON.stringify(h.calls[0].body), '{"type":"prompt","message":"/agentbox-defaults save Provider/Org/Target max on"}');
+  await h.runSettingsCommand("agentbox-defaults", "save p/m low off", { ctx: a, nativeId: "a" });
+  assert.equal(h.calls.length, 1, "cannot dispatch concurrent save");
+  release(); await saving;
+  assert.equal(a.record.settingsBusy, false);
+  assert.equal(a.record.sending, false);
+  assert.deepEqual(a.record.draft, { text: "keep", images: ["image"] });
+});
+test("combined defaults command fails closed for stale targets or undiscovered commands", async () => {
+  for (const commands of [undefined, [], [{ name: "agentbox-defaults" }]]) {
+    const h = harness(), a = session("a");
+    h.current = a; a.commands = commands;
+    await h.runSettingsCommand("agentbox-defaults", "save p/m high off", { ctx: a, nativeId: commands?.length ? "stale" : "a" });
+    assert.equal(h.calls.length, 0);
   }
 });
