@@ -9,7 +9,7 @@ import { createRuntime } from "../runtime.mjs";
 
 // Real RPC processes, isolated settings and fake auth; never prompts an LLM.
 const executable = process.env.PI_DEFAULT_MODEL_TEST_EXECUTABLE;
-test("saved default survives live selections and restores in new web sessions", { skip: !executable, timeout: 60_000 }, async (t) => {
+test("saved model and thinking defaults survive live selections and restore in new web sessions", { skip: !executable, timeout: 60_000 }, async (t) => {
   const root = await mkdtemp(join(tmpdir(), "pi-default-model-"));
   const agentDir = join(root, "agent"), sessionDir = join(root, "sessions");
   await mkdir(agentDir);
@@ -63,7 +63,13 @@ test("saved default survives live selections and restores in new web sessions", 
   assert.deepEqual(JSON.parse(await readFile(settingsPath)).agentboxDefaultModel, saved);
   const metadata = (await request(`/v1/sessions/${first.id}`)).session;
   assert.deepEqual(metadata.defaultModel, { scope: "global", model: { provider: saved.provider, id: saved.model }, thinkingLevel: "high" });
+  // Save default thinking without changing this non-reasoning live session.
+  await rpc(first, { type: "prompt", message: "/agentbox-defaults thinking low" });
+  assert.equal((await rpc(first, { type: "get_state" })).thinkingLevel, "off");
+  assert.equal(JSON.parse(await readFile(settingsPath)).agentboxDefaultThinkingLevel, "low");
+  assert.equal((await request(`/v1/sessions/${first.id}`)).session.defaultModel.thinkingLevel, "low");
   await rpc(first, { type: "set_model", provider: saved.provider, modelId: saved.model });
+  await rpc(first, { type: "set_thinking_level", level: "high" });
   // Exactly the command sent by web Settings / Save current model.
   await rpc(first, { type: "prompt", message: "/agentbox-defaults model current" });
   assert.deepEqual(JSON.parse(await readFile(settingsPath)).agentboxDefaultModel, saved);
@@ -71,6 +77,10 @@ test("saved default survives live selections and restores in new web sessions", 
   assert.deepEqual(await model(first), temporary);
   const fresh = await create();
   assert.deepEqual(await model(fresh), saved);
+  assert.equal((await rpc(fresh, { type: "get_state" })).thinkingLevel, "low");
+  await rpc(fresh, { type: "set_thinking_level", level: "high" });
+  // Also restore thinking when the new process initially picks the saved model.
+  assert.equal((await rpc(await create(), { type: "get_state" })).thinkingLevel, "low");
   assert.deepEqual(await model(first), temporary); // no mutation of other live sessions
   assert.deepEqual(await model(await create({ profile: "explicit" })), temporary);
 
@@ -79,10 +89,12 @@ test("saved default survives live selections and restores in new web sessions", 
   await writeFile(join(sessionDir, `restore_${nativeId}.jsonl`), [
     { type: "session", version: 3, id: nativeId, cwd: root, timestamp },
     { type: "model_change", id: "00000001", parentId: null, timestamp, provider: temporary.provider, modelId: temporary.model },
-    { type: "message", id: "00000002", parentId: "00000001", timestamp, message: { role: "user", content: "saved conversation", timestamp: Date.now() } },
+    { type: "thinking_level_change", id: "00000003", parentId: "00000001", timestamp, thinkingLevel: "off" },
+    { type: "message", id: "00000002", parentId: "00000003", timestamp, message: { role: "user", content: "saved conversation", timestamp: Date.now() } },
   ].map(entry => JSON.stringify(entry)).join("\n") + "\n");
   const restored = await create({ resume: nativeId });
   assert.deepEqual(await model(restored), temporary);
+  assert.equal((await rpc(restored, { type: "get_state" })).thinkingLevel, "off");
   // Supervisor fork/revert restores call set_model, even for an empty prefix.
   const route = `/v1/sessions/${restored.id}/conversation`;
   const snapshot = await request(route);
@@ -90,7 +102,18 @@ test("saved default survives live selections and restores in new web sessions", 
     expectedNativeSessionId: snapshot.nativeSessionId, expectedLeafId: snapshot.leafId });
   assert.deepEqual(await model(reverted.session), temporary);
   assert.deepEqual(await model(await create()), saved);
+  // Resumed reasoning sessions retain their own level, not the fresh default.
+  const reasoningId = randomUUID();
+  await writeFile(join(sessionDir, `restore_${reasoningId}.jsonl`), [
+    { type: "session", version: 3, id: reasoningId, cwd: root, timestamp },
+    { type: "model_change", id: "00000001", parentId: null, timestamp, provider: saved.provider, modelId: saved.model },
+    { type: "thinking_level_change", id: "00000002", parentId: "00000001", timestamp, thinkingLevel: "high" },
+    { type: "message", id: "00000003", parentId: "00000002", timestamp, message: { role: "user", content: "saved reasoning conversation", timestamp: Date.now() } },
+  ].map(entry => JSON.stringify(entry)).join("\n") + "\n");
+  const reasoning = await create({ resume: reasoningId });
+  assert.equal((await rpc(reasoning, { type: "get_state" })).thinkingLevel, "high");
   const settings = JSON.parse(await readFile(settingsPath));
   assert.deepEqual(settings.agentboxDefaultModel, saved);
+  assert.equal(settings.agentboxDefaultThinkingLevel, "low");
   assert.equal(settings.theme, "light");
 });

@@ -703,17 +703,19 @@ every call, and denials always apply.
 
 ### Persistent Pi defaults (CLI)
 
-- `/agentbox-defaults` or `/agentbox-defaults status`: show saved model/auto,
+- `/agentbox-defaults` or `/agentbox-defaults status`: show saved model/thinking/auto,
   policy availability, and live auto state.
 - `/agentbox-defaults model current`: save the current provider/model pair.
 - `/agentbox-defaults model <provider>/<id>`: save a catalog model directly,
   without switching the current session. Defaults are global across projects
   sharing the same Pi agent directory, not per-project.
+- `/agentbox-defaults thinking <level>`: save `off`, `minimal`, `low`, `medium`,
+  `high`, `xhigh`, or `max` for future fresh sessions, without changing live thinking.
 - `/agentbox-defaults auto on`: save auto-on after a broad-authorization warning
   and explicit confirmation. Without a UI or on cancellation, nothing is saved.
 - `/agentbox-defaults auto off`: save auto-off (no confirmation needed).
 
-These commands change **future defaults**, not the current model or live auto
+These commands change **future defaults**, not the current model, thinking, or live auto
 mode. To stop live auto too, use `/auto off`.
 
 CLI and web settings share Pi's global `~/.pi/agent/settings.json`

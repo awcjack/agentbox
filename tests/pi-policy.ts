@@ -47,7 +47,7 @@ function harness(config: string | Error = allowConfig, overrides: any = {}, star
     },
     signal: async (state: string) => { signals.push(state) },
     // Policy fixtures must not load SDK settings or read global user defaults.
-    defaultsStore: async () => ({ read: () => ({}), setAuto: async () => {}, setModel: async () => {} }),
+    defaultsStore: async () => ({ read: () => ({}), setAuto: async () => {}, setModel: async () => {}, setThinking: async () => {} }),
     ...overrides,
   })(pi)
   const command = (args: string, ctx = context()) => commands.get("auto").handler(args, ctx)

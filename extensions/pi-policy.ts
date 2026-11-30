@@ -58,6 +58,15 @@ const MAX_TARGET_CHARS = 100_000
 
 const AUTO_SESSION_ENTRY = "agentbox-auto-mode"
 type AutoMode = "on" | "off" | "review"
+const THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const
+type DefaultThinkingLevel = typeof THINKING_LEVELS[number]
+function isThinkingLevel(value: unknown): value is DefaultThinkingLevel {
+  return typeof value === "string" && (THINKING_LEVELS as readonly string[]).includes(value)
+}
+function savedDefaultThinking(settings: Record<string, unknown>) {
+  return isThinkingLevel(settings.agentboxDefaultThinkingLevel) ? settings.agentboxDefaultThinkingLevel
+    : isThinkingLevel(settings.defaultThinkingLevel) ? settings.defaultThinkingLevel : undefined
+}
 
 type Decision = "allow" | "ask" | "deny"
 
@@ -101,6 +110,7 @@ export interface PiPolicyDependencies {
 export interface AgentboxDefaultsStore {
   read(): Record<string, unknown>
   setModel(provider: string, model: string): Promise<void>
+  setThinking(level: DefaultThinkingLevel): Promise<void>
   setAuto(enabled: boolean): Promise<void>
 }
 
@@ -134,6 +144,14 @@ export async function createAgentboxDefaultsStore(
       storage.withLock("global", (current: string | undefined) =>
         JSON.stringify({ ...parse(current), defaultProvider: provider, defaultModel: model,
           agentboxDefaultModel: { provider, model } }, null, 2) + "\n")
+    },
+    async setThinking(level) {
+      if (!isThinkingLevel(level)) throw new Error("Invalid default thinking level")
+      // Keep explicit defaults separate from Pi's last-selected settings, just
+      // like the model default. A live thinking change must not replace this.
+      storage.withLock("global", (current: string | undefined) =>
+        JSON.stringify({ ...parse(current), defaultThinkingLevel: level,
+          agentboxDefaultThinkingLevel: level }, null, 2) + "\n")
     },
     async setAuto(enabled) {
       storage.withLock("global", (current: string | undefined) =>
@@ -776,6 +794,8 @@ export function createPiPolicyExtension(dependencies: PiPolicyDependencies = {})
   // Explicit CLI/profile model selection takes precedence over saved defaults.
   const modelOverride = (dependencies.argv ?? process.argv.slice(2)).some(arg =>
     /^(?:--provider|--model|--models)(?:=|$)/.test(arg))
+  const thinkingOverride = modelOverride || (dependencies.argv ?? process.argv.slice(2)).some(arg =>
+    /^--thinking(?:=|$)/.test(arg))
 
   return function piPolicy(pi: ExtensionAPI) {
     let approvalClient = dependencies.approvalClient
@@ -927,18 +947,18 @@ export function createPiPolicyExtension(dependencies: PiPolicyDependencies = {})
       const model = saved?.model ?? settings.defaultModel
       if (ctx.mode === "rpc") ctx.ui.setStatus("agentbox-default-model", JSON.stringify({
         scope: "global", model: typeof provider === "string" && typeof model === "string" ? { provider, id: model } : null,
-        thinkingLevel: ["off", "minimal", "low", "medium", "high", "xhigh", "max"].includes(settings.defaultThinkingLevel as string)
-          ? settings.defaultThinkingLevel : null,
+        thinkingLevel: savedDefaultThinking(settings) ?? null,
       }))
     }
     pi.registerCommand("agentbox-defaults", {
-      description: "Persistent defaults: status | model current | model <provider>/<id> | auto on|off",
+      description: "Persistent defaults: status | model current | model <provider>/<id> | thinking <level> | auto on|off",
       handler: async (args, ctx) => {
         const rawValue = args.trim().replace(/\s+/g, " ")
         const target = /^model ([^\s/]+)\/(\S+)$/i.exec(rawValue)
         const value = target ? rawValue : rawValue.toLowerCase()
-        if (!["", "status", "model current", "auto on", "auto off"].includes(value) && !target) {
-          ctx.ui.notify("Usage: /agentbox-defaults [status|model current|model <provider>/<id>|auto on|auto off]", "error")
+        const thinking = value.startsWith("thinking ") ? value.slice("thinking ".length) : undefined
+        if (!["", "status", "model current", "auto on", "auto off"].includes(value) && !target && !isThinkingLevel(thinking)) {
+          ctx.ui.notify("Usage: /agentbox-defaults [status|model current|model <provider>/<id>|thinking off|minimal|low|medium|high|xhigh|max|auto on|auto off]", "error")
           return
         }
         const epoch = session
@@ -968,6 +988,8 @@ export function createPiPolicyExtension(dependencies: PiPolicyDependencies = {})
               return
             }
             await store.setModel(selected.provider, selected.id)
+          } else if (isThinkingLevel(thinking)) {
+            await store.setThinking(thinking)
           } else if (value === "auto on" || value === "auto off") {
             await store.setAuto(value === "auto on")
           }
@@ -976,7 +998,7 @@ export function createPiPolicyExtension(dependencies: PiPolicyDependencies = {})
           if (epoch !== session || epoch.signal.aborted) return
           const model = savedDefaultModel(settings)
           publishDefaultModel(ctx, settings)
-          ctx.ui.notify(`Global defaults: model ${model?.provider ?? settings.defaultProvider ?? "(unset)"}/${model?.model ?? settings.defaultModel ?? "(unset)"}; auto ${settings.agentboxAutoDefault === true ? "on" : "off"}${available ? "" : " (unavailable in managed policy)"}. Live auto: ${autoEnabled ? "on" : "off"}. Defaults apply to future fresh sessions; current session unchanged.`, "info")
+          ctx.ui.notify(`Global defaults: model ${model?.provider ?? settings.defaultProvider ?? "(unset)"}/${model?.model ?? settings.defaultModel ?? "(unset)"}; thinking ${savedDefaultThinking(settings) ?? "(unset)"}; auto ${settings.agentboxAutoDefault === true ? "on" : "off"}${available ? "" : " (unavailable in managed policy)"}. Live auto: ${autoEnabled ? "on" : "off"}. Defaults apply to future fresh sessions; current session unchanged.`, "info")
         } catch {
           if (epoch === session && !epoch.signal.aborted) ctx.ui.notify("Could not read/save global Pi settings.json; defaults were not confirmed saved.", "error")
         }
@@ -1021,6 +1043,8 @@ export function createPiPolicyExtension(dependencies: PiPolicyDependencies = {})
         if (!defaults) return
         const settings = defaults
         if (epoch !== session || epoch.signal.aborted) return
+        // Preserve an explicit --thinking choice across a saved-model switch.
+        const thinking = thinkingOverride && !modelOverride ? pi.getThinkingLevel() : savedDefaultThinking(settings)
         const model = savedDefaultModel(settings)
         if (model && !modelOverride
           && (ctx.model?.provider !== model.provider || ctx.model?.id !== model.model)) {
@@ -1034,6 +1058,11 @@ export function createPiPolicyExtension(dependencies: PiPolicyDependencies = {})
           }
         }
         if (epoch !== session || epoch.signal.aborted || request !== modeRequest) return
+        // Model selection can restore a per-model level (or Pi's medium
+        // fallback). Apply the saved default afterwards, including when the
+        // selected model already matches. Pi clamps to model capabilities.
+        if (thinking !== undefined && !modelOverride
+          && (!thinkingOverride || pi.getThinkingLevel() !== thinking)) pi.setThinkingLevel(thinking)
         if (available && settings.agentboxAutoDefault === true && activeSessionId) {
           try {
             if (ctx.mode === "rpc") pi.appendEntry(AUTO_SESSION_ENTRY, { version: 1, sessionId: activeSessionId, mode: "on" })

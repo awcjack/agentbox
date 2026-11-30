@@ -8,9 +8,10 @@ import { createAgentboxDefaultsStore, createPiPolicyExtension } from "../extensi
 function harness(saved: unknown, available = true, overrides: any = {}) {
   const handlers = new Map<string, any>(), commands = new Map<string, any>(), events = new Map<string, any>()
   let settings: Record<string, unknown> = { agentboxAutoDefault: saved, theme: "dark" }, writes = 0
+  const thinking: string[] = []
   const notices: string[] = [], selected: any[] = [], entries: any[] = [], statuses = new Map<string, string>()
   let confirmed = false
-  const ctx: any = { cwd: "/workspace", hasUI: true, mode: "tui", model: { provider: "example", id: "model" },
+  const ctx: any = { cwd: "/workspace", hasUI: true, mode: "tui", model: { provider: "example", id: "model" }, thinkingLevel: "medium",
     modelRegistry: { find: (provider: string, id: string) => ({ provider, id }) },
     sessionManager: { getSessionId: () => "test-session", getSessionFile: () => undefined, getHeader: () => ({}), getEntries: () => entries },
     ui: { setStatus(key: string, value: string) { statuses.set(key, value) }, select: async () => "Deny", notify: (text: string) => notices.push(text),
@@ -22,14 +23,17 @@ function harness(saved: unknown, available = true, overrides: any = {}) {
     ], auto: { enable: available } }),
     defaultsStore: async () => ({ read: () => settings,
       setAuto: async enabled => { writes++; settings.agentboxAutoDefault = enabled },
+      setThinking: async level => { writes++; Object.assign(settings, { defaultThinkingLevel: level, agentboxDefaultThinkingLevel: level }) },
       setModel: async (provider, model) => { writes++; Object.assign(settings, { defaultProvider: provider, defaultModel: model, agentboxDefaultModel: { provider, model } }) },
     }),
     ...overrides,
   })({ on: (name: string, fn: any) => handlers.set(name, fn), registerCommand: (name: string, cmd: any) => commands.set(name, cmd),
-    setModel: async (model: any) => { selected.push(model); ctx.model = model; return true },
+    setModel: async (model: any) => { selected.push(model); ctx.model = model; ctx.thinkingLevel = "medium"; return true },
+    getThinkingLevel: () => ctx.thinkingLevel,
+    setThinkingLevel: (level: string) => { thinking.push(level); ctx.thinkingLevel = level },
     appendEntry: (customType: string, data: unknown) => entries.push({ type: "custom", customType, data }),
     events: { on: (name: string, fn: any) => events.set(name, fn) } } as any)
-  return { ctx, notices, settings, selected, entries, statuses, confirm: () => { confirmed = true }, writes: () => writes,
+  return { ctx, notices, settings, selected, thinking, entries, statuses, confirm: () => { confirmed = true }, writes: () => writes,
     start: (reason?: string) => handlers.get("session_start")({ reason }, ctx),
     event: (name: string) => handlers.get(name)({}, ctx),
     command: (args: string) => commands.get("agentbox-defaults").handler(args, ctx),
@@ -198,6 +202,67 @@ for (const thinkingLevel of ["off", "minimal", "low", "medium", "high", "xhigh",
     typeof thinkingLevel === "string" && thinkingLevel !== "invalid" ? thinkingLevel : null)
 }
 
+// Saving thinking never changes the live level; last-selected Pi defaults
+// cannot overwrite the explicit choice or the metadata shown in Settings.
+for (const level of ["off", "minimal", "low", "medium", "high", "xhigh", "max"]) {
+  const probe = harness(false, false)
+  probe.ctx.mode = "rpc"
+  await probe.command(`thinking ${level}`)
+  assert.equal(probe.settings.defaultThinkingLevel, level)
+  assert.equal(probe.settings.agentboxDefaultThinkingLevel, level)
+  assert.equal(probe.ctx.thinkingLevel, "medium")
+  assert.deepEqual(probe.thinking, [])
+  probe.settings.defaultThinkingLevel = "medium"
+  await probe.command("status")
+  assert.equal(JSON.parse(probe.statuses.get("agentbox-default-model")!).thinkingLevel, level)
+  assert.match(probe.notices.at(-1)!, new RegExp(`thinking ${level};`))
+  for (const reason of ["resume", "reload", "fork"]) {
+    await probe.start(reason)
+    assert.deepEqual(probe.thinking, [])
+  }
+  await probe.start("new")
+  assert.equal(probe.ctx.thinkingLevel, level)
+}
+for (const arg of ["thinking", "thinking invalid", "thinking high extra"]) {
+  const probe = harness(false)
+  await probe.command(arg)
+  assert.equal(probe.writes(), 0)
+  assert.match(probe.notices.at(-1)!, /Usage:/)
+}
+for (const sameModel of [false, true]) {
+  const probe = harness(false)
+  probe.settings.agentboxDefaultModel = sameModel ? { provider: "example", model: "model" } : { provider: "saved", model: "saved" }
+  probe.settings.defaultThinkingLevel = "high" // legacy global default also survives model-switch fallback
+  await probe.start("startup")
+  assert.equal(probe.selected.length, sameModel ? 0 : 1)
+  assert.equal(probe.ctx.thinkingLevel, "high")
+}
+for (const overrides of [
+  { env: { PI_WORKFLOW_CHILD: "1" } },
+  { env: { PI_WORKFLOW_APPROVAL_VERSION: "1" } },
+  ...["--thinking", "--thinking=low", "--model", "--model=x", "--models=x", "--provider=x"].map(flag => ({ argv: [flag] })),
+]) {
+  const probe = harness(false, true, overrides)
+  probe.settings.agentboxDefaultThinkingLevel = "high"
+  await probe.start("startup")
+  assert.deepEqual(probe.thinking, [])
+  if (overrides.env) {
+    await probe.command("thinking high")
+    assert.equal(probe.writes(), 0)
+  }
+}
+const explicitThinking = harness(false, true, { argv: ["--thinking=low"] })
+explicitThinking.settings.agentboxDefaultModel = { provider: "saved", model: "saved" }
+explicitThinking.settings.agentboxDefaultThinkingLevel = "high"
+explicitThinking.ctx.thinkingLevel = "low"
+await explicitThinking.start("startup")
+assert.equal(explicitThinking.selected.length, 1)
+assert.equal(explicitThinking.ctx.thinkingLevel, "low")
+
+const failedThinking = harness(false, true, { defaultsStore: async () => ({ setThinking: async () => { throw Error("write failed") } }) })
+await failedThinking.command("thinking high")
+assert.match(failedThinking.notices.at(-1)!, /not confirmed saved/)
+
 // Integration against the installed Pi package; no global user files touched.
 if (process.argv[2]) {
   const root = mkdtempSync(join(tmpdir(), "pi-defaults-"))
@@ -232,6 +297,15 @@ if (process.argv[2]) {
     other.setDefaultModelAndProvider("temporary", "selection")
     await other.flush()
     assert.deepEqual(store.read().agentboxDefaultModel, { provider: "example", model: "model-id" })
+    await store.setThinking("high")
+    other.setDefaultThinkingLevel("medium")
+    other.setTheme("dark")
+    await other.flush()
+    assert.equal(store.read().agentboxDefaultThinkingLevel, "high")
+    assert.equal(store.read().defaultThinkingLevel, "medium")
+    assert.deepEqual(store.read().agentboxDefaultModel, { provider: "example", model: "model-id" })
+    assert.equal(store.read().theme, "dark")
+    await assert.rejects(store.setThinking("invalid" as any))
     await store.setAuto(false)
     assert.equal(store.read().agentboxAutoDefault, false)
     // Exercise actual Jiti SDK import resolution, not only the injected store.
@@ -265,6 +339,7 @@ if (process.argv[2]) {
       assert.throws(() => store.read())
       await assert.rejects(store.setAuto(true))
       await assert.rejects(store.setModel("x", "y"))
+      await assert.rejects(store.setThinking("high"))
       assert.equal(readFileSync(path, "utf8"), malformed)
     }
   } finally { rmSync(root, { recursive: true, force: true }) }
