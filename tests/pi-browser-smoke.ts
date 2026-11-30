@@ -158,6 +158,13 @@ try {
   stage("agent visual tools: return preview to desktop")
   frame(await parent.execute({ action: "resize", width: 1280, height: 720 }))
   await parent.disconnectControl()
+  stage("ordered sequence: fill and save in one call without Decisions")
+  const sequence = await parent.runSequence({ action: "sequence", actions: [
+    { action: "fill", role: "textbox", name: "Name", text: "Sequence" }, { action: "click", role: "button", name: "Save" },
+  ] }, async () => true, () => true)
+  assert.equal(sequence.details.sequence.reason, "done")
+  assert.equal(sequence.details.sequence.completed, 2)
+  assert.match(text(sequence), /saved Sequence/)
   stage("bounded Decisions: real snapshots and actions with an offline chooser (no OpenAI request)")
   const decisions = await make({ decisions: { ...DECISIONS_DEFAULTS, enable: true } })
   await decisions.execute({ action: "open", url })

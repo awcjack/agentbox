@@ -20,34 +20,45 @@ export type DecisionAction = { action: "click" | "fill"; role: string; name: str
   | { action: "scroll"; direction: "up" | "down" | "left" | "right"; amount?: number }
   | { action: "wait"; milliseconds: number }
 export interface DecisionPlan { action: "run"; goal: string; actions: DecisionAction[]; maxSteps?: number }
-export function validateDecisionPlan(value: unknown, maxSteps: number): DecisionPlan {
-  const invalid = () => { throw new Error("Invalid browser run plan; use a bounded goal and exact permitted actions") }
-  if (!object(value) || value.action !== "run" || Object.keys(value).some(k => !["action", "goal", "actions", "maxSteps"].includes(k))
-    || !text(value.goal, 2000) || !value.goal.trim() || !Array.isArray(value.actions) || !integer(value.actions.length, 1, 16)
-    || (value.maxSteps !== undefined && !integer(value.maxSteps, 1, maxSteps))) return invalid()
-  for (const a of value.actions) {
+export interface SequencePlan { action: "sequence"; actions: DecisionAction[] }
+function validateActions(actions: unknown, invalid: () => never) {
+  if (!Array.isArray(actions) || !integer(actions.length, 1, 16)) return invalid()
+  for (const a of actions) {
     if (!object(a)) return invalid()
     const fields: Record<string, string[]> = { click: ["action", "role", "name"], fill: ["action", "role", "name", "text"], scroll: ["action", "direction", "amount"], wait: ["action", "milliseconds"] }
-    if (!Object.hasOwn(fields, a.action) || Object.keys(a).some(k => !fields[a.action].includes(k))) return invalid()
+    if (typeof a.action !== "string" || !Object.hasOwn(fields, a.action) || Object.keys(a).some(k => !fields[a.action].includes(k))) return invalid()
     if (["click", "fill"].includes(a.action) && (!text(a.role, 64) || !/^[a-z]+$/.test(a.role) || !text(a.name, 256))) return invalid()
     if (a.action === "fill" && !text(a.text, 2000, 0)) return invalid()
     if (a.action === "scroll" && (!["up", "down", "left", "right"].includes(a.direction) || (a.amount !== undefined && !integer(a.amount, 1, 2000)))) return invalid()
     if (a.action === "wait" && !integer(a.milliseconds, 1, 1000)) return invalid()
   }
+}
+export function validateSequencePlan(value: unknown): SequencePlan {
+  const invalid = () => { throw new Error("Invalid browser sequence; supply 1–16 ordered, exact actions") }
+  if (!object(value) || value.action !== "sequence" || Object.keys(value).some(k => k !== "action" && k !== "actions")) return invalid()
+  validateActions(value.actions, invalid)
+  return structuredClone(value) as SequencePlan
+}
+export function validateDecisionPlan(value: unknown, maxSteps: number): DecisionPlan {
+  const invalid = () => { throw new Error("Invalid browser run plan; use a bounded goal and exact permitted actions") }
+  if (!object(value) || value.action !== "run" || Object.keys(value).some(k => !["action", "goal", "actions", "maxSteps"].includes(k))
+    || !text(value.goal, 2000) || !value.goal.trim() || (value.maxSteps !== undefined && !integer(value.maxSteps, 1, maxSteps))) return invalid()
+  validateActions(value.actions, invalid)
   // Own the plan while awaiting network/policy; never dispatch caller-mutated actions.
   return structuredClone(value) as DecisionPlan
 }
 export interface DecisionObservation { snapshot: string; url: string; refs: Record<string, { role: string; name: string }> }
 export interface DecisionCandidate { value: string; description: string; request: BrowserRequest }
+export function resolvePlannedAction(a: DecisionAction, observation: DecisionObservation): BrowserRequest | "target_missing" | "target_ambiguous" {
+  if (a.action !== "click" && a.action !== "fill") return { ...a }
+  const refs = Object.entries(observation.refs).filter(([, v]) => v.role === a.role && v.name === a.name)
+  if (refs.length !== 1) return refs.length ? "target_ambiguous" : "target_missing"
+  return { action: a.action, ref: `@${refs[0][0]}`, ...(a.action === "fill" ? { text: a.text } : {}) }
+}
 export function decisionCandidates(plan: DecisionPlan, observation: DecisionObservation): DecisionCandidate[] {
   return plan.actions.flatMap((a, index) => {
-    let request: BrowserRequest
-    if (a.action === "click" || a.action === "fill") {
-      const refs = Object.entries(observation.refs).filter(([, v]) => v.role === a.role && v.name === a.name)
-      // Missing or ambiguous labels are never guessed; refs come only from this snapshot.
-      if (refs.length !== 1) return []
-      request = { action: a.action, ref: `@${refs[0][0]}`, ...(a.action === "fill" ? { text: a.text } : {}) }
-    } else request = { ...a }
+    const request = resolvePlannedAction(a, observation)
+    if (typeof request === "string") return []
     return [{ value: `${a.action}_${index + 1}`, description: JSON.stringify(a), request }]
   })
 }

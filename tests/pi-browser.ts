@@ -1638,3 +1638,136 @@ for (const enabled of [false, true]) test(`extension rejects ${enabled ? "missin
   await assert.rejects(h.execute(runPlan, undefined, { sessionManager: { getSessionId: () => nativeOne } }), { code: "decisions_unavailable" })
   assert.equal(h.fake.calls.length, 0)
 })
+
+// Exercise tool dispatch and the real nested authorization event, not a direct
+// session helper. No Decisions config or credentials are installed here.
+async function sequenceHarness(t: TestContext) {
+  let fetches = 0
+  const h = harness(fakeBrowser(), undefined, {}, undefined, async () => { fetches++; throw Error("unexpected fetch") })
+  t.after(async () => { await h.stop(); assert.equal(fetches, 0) })
+  await h.start(nativeOne)
+  await h.execute({ action: "snapshot" })
+  h.fake.calls.length = 0
+  const ctx = { sessionManager: { getSessionId: () => nativeOne } }
+  const approved: any[] = []
+  const policy = (allow: (input: any) => boolean) => h.authorize((event: any) => {
+    assert.equal(event.context.sessionManager, ctx.sessionManager)
+    approved.push(event.input)
+    event.reply(Promise.resolve(allow(event.input) ? undefined : { block: true, reason: "test denial" }))
+  })
+  policy(() => true)
+  return { ...h, policy, approved, sequence: (actions: unknown) => h.execute({ action: "sequence", actions }, undefined, ctx) }
+}
+
+function sequenceOutcome(result: any, completed: number, reason: string) {
+  const summary = result.details.sequence
+  assert.equal(summary.completed, completed)
+  assert.equal(summary.reason, reason)
+  assert.equal(summary.outcome, reason === "done" ? "done" : "handoff")
+}
+
+test("sequence runs ordered templates against fresh refs offline, returning the final snapshot", async t => {
+  const h = await sequenceHarness(t)
+  let filled = false, clicked = false
+  const reads = { snapshot: 0, get: 0 }
+  h.fake.hook = async ({ command: [cmd, arg] }) => {
+    if (cmd === "snapshot" || (cmd === "get" && arg === "url")) {
+      const grants = h.approved.filter(a => a.action === cmd && (cmd !== "get" || a.property === "url"))
+      assert(grants.length >= ++reads[cmd], `each ${cmd} read needs its own prior grant`)
+    }
+    if (cmd === "fill") filled = true
+    if (cmd === "click") clicked = true
+    if (cmd === "snapshot" && clicked) return ok({ snapshot: "Receipt number 42", refs: {} })
+    if (cmd === "snapshot" && filled) return ok({ snapshot: '- button "Submit" [ref=e9]', refs: { e9: { role: "button", name: "Submit" } } })
+  }
+  const result = await h.sequence(runPlan.actions)
+  sequenceOutcome(result, 2, "done")
+  assert.match(result.content.map((c: any) => c.text).join(""), /Receipt number 42/)
+  assert.deepEqual(h.approved.filter(a => ["fill", "click"].includes(a.action)), [
+    { action: "fill", ref: "@e2", text: "Test" }, { action: "click", ref: "@e9" },
+  ])
+  assert.deepEqual(h.fake.calls.map(c => c.command).filter(([cmd]) => cmd === "fill" || cmd === "click"), [["fill", "@e2", "--", "Test"], ["click", "@e9"]])
+})
+
+for (const denied of ["snapshot", "get", "click"]) test(`sequence honors nested denial for ${denied}`, async t => {
+  const h = await sequenceHarness(t)
+  h.policy(input => input.action !== denied)
+  sequenceOutcome(await h.sequence([runPlan.actions[1]]), 0, "policy_denied")
+  const deniedInput = denied === "get" ? { action: "get", property: "url" } : denied === "click" ? { action: "click", ref: "@e1" } : { action: "snapshot" }
+  assert.deepEqual(h.approved.at(-1), deniedInput)
+  assert(!h.fake.calls.some(({ command: [cmd, arg] }) => cmd === "click" || (cmd === denied && (cmd !== "get" || arg === "url"))))
+})
+
+test("sequence does not replay input after the page changes during approval", async t => {
+  const h = await sequenceHarness(t)
+  h.policy(input => {
+    if (input.action === "click") h.fake.hook = async c => c.command[0] === "snapshot" ? ok({ snapshot: "Changed", refs: {} }) : undefined
+    return true
+  })
+  sequenceOutcome(await h.sequence(runPlan.actions), 1, "browser_frame_stale")
+  assert.equal(h.fake.calls.filter(c => c.command[0] === "fill").length, 1)
+  assert(!h.fake.calls.some(c => c.command[0] === "click"))
+})
+
+for (const ambiguous of [false, true]) test(`sequence stops partway at ${ambiguous ? "ambiguous" : "missing"} exact target`, async t => {
+  const h = await sequenceHarness(t)
+  const button = { role: "button", name: "Submit" }
+  h.fake.hook = async c => c.command[0] === "snapshot" ? ok({ snapshot: "Form", refs: {
+    e1: { ...button, name: "Submit now" }, e2: { role: "link", name: "Submit" },
+    ...(ambiguous ? { e3: button, e4: button } : {}),
+  } }) : undefined
+  sequenceOutcome(await h.sequence([{ action: "wait", milliseconds: 1 }, runPlan.actions[1], { action: "scroll", direction: "down" }]), 1, ambiguous ? "target_ambiguous" : "target_missing")
+  assert.equal(h.fake.calls.filter(c => c.command[0] === "wait").length, 1)
+  assert(!h.fake.calls.some(c => ["click", "scroll"].includes(c.command[0])))
+})
+
+test("sequence does not send later input to a different origin", async t => {
+  const h = await sequenceHarness(t)
+  let navigated = false
+  h.fake.hook = async ({ command: [cmd, arg] }) => {
+    if (cmd === "click") navigated = true
+    if (navigated && cmd === "get" && arg === "url") return ok({ url: "https://other.test/start" })
+  }
+  const result = await h.sequence([runPlan.actions[1], runPlan.actions[0]])
+  sequenceOutcome(result, 1, "origin_changed")
+  assert.match(result.content[0].text, /other\.test/)
+  assert(!h.fake.calls.some(c => c.command[0] === "fill"))
+})
+
+test("sequence cancellation discards an unanswered approval without blocking shutdown", async t => {
+  const h = await sequenceHarness(t), entered = deferred(), ac = new AbortController()
+  h.authorize((event: any) => { entered.resolve(); event.reply(new Promise(() => {})) })
+  const pending = h.execute({ action: "sequence", actions: runPlan.actions }, ac.signal, { sessionManager: { getSessionId: () => nativeOne } })
+  await entered.promise
+  ac.abort()
+  sequenceOutcome(await pending, 0, "cancelled")
+  assert.equal(h.fake.calls.length, 0)
+})
+
+test("sequence stops if human control was acquired and released between steps", async t => {
+  const { session, fake } = await readyControl(t)
+  let clicked = false, interrupted = false
+  fake.hook = async c => { if (c.command[0] === "click") clicked = true; return undefined }
+  const result = await session.runSequence({ action: "sequence", actions: [runPlan.actions[1], runPlan.actions[0]] }, async () => {
+    if (clicked && !interrupted) {
+      interrupted = true
+      const lease = await control(session, "acquire", { browserSessionId: session.session })
+      await control(session, "release", binding(session, lease))
+    }
+    return true
+  }, isCurrent)
+  sequenceOutcome(result, 1, "browser_frame_stale")
+  assert(!fake.calls.some(c => c.command[0] === "fill"))
+})
+
+test("sequence validates the entire bounded list before observing or applying its prefix", async t => {
+  const h = await sequenceHarness(t)
+  const wait = { action: "wait", milliseconds: 1 }
+  for (const actions of [undefined, [], Array(17).fill(wait), [wait, { action: "click", ref: "@e1" }], [wait, { action: "wait", milliseconds: 1001 }], [wait, { action: "open", url: "https://example.test" }]]) {
+    await assert.rejects(h.sequence(actions))
+  }
+  assert.deepEqual(h.approved, [])
+  assert.equal(h.fake.calls.length, 0)
+  sequenceOutcome(await h.sequence(Array(16).fill({ action: "scroll", direction: "down", amount: 32 })), 16, "done")
+  assert.equal(h.fake.calls.filter(c => c.command[0] === "scroll").length, 16)
+})
