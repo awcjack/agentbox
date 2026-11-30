@@ -1248,11 +1248,13 @@ const browserClick = { action: "click", ref: "@e1" }
 const browserAllow = harness(allowConfig, {}, false)
 assert.equal((await browserAllow.requestBrowser(browserClick)).block, true, "no active session fails closed")
 await browserAllow.lifecycle("session_start")
-for (const input of [browserClick, { action: "fill", ref: "@e2", text: "hello" },
+for (const input of [{ action: "snapshot" }, { action: "get", property: "url" }, browserClick, { action: "fill", ref: "@e2", text: "hello" },
   { action: "scroll" }, { action: "scroll", direction: "up", amount: 2000 }, { action: "wait", milliseconds: 1 }]) {
   assert.equal(await browserAllow.requestBrowser(input), undefined)
 }
 for (const input of [null, [], {}, { action: "run" }, { action: "open", url: "https://example.com" },
+  { action: "sequence", actions: [] }, { action: "snapshot", ref: "@e1" }, { action: "get" },
+  { action: "get", property: "text" }, { action: "get", property: "title" }, { action: "get", property: "url", ref: "@e1" },
   { action: "unknown" }, { action: "toString" }, { action: "click" }, { action: "click", ref: "#submit" },
   { ...browserClick, toolName: "read" }, { action: "fill", ref: "@e1" },
   { action: "fill", ref: "@e1", text: "x".repeat(10001) }, { action: "fill", ref: "@e1", text: "\u0000" },
@@ -1346,9 +1348,12 @@ for (const text of browserProse) {
 }
 assert.match((await call(browserAllow.toolCall, "browser", { action: "run", actions: [{ action: "fill", text: "/workspace/project/.env" }] })).reason, /sensitive path/)
 
-const browserDeny = harness(autoPolicy({ rules: [{ tools: ["browser"], patterns: ["click"], decision: "deny" }] }), {}, false)
+const browserDeny = harness(autoPolicy({ rules: [{ tools: ["browser"], patterns: ["click", "snapshot", "url"], decision: "deny" }] }), {}, false)
 await browserDeny.lifecycle("session_start")
 await browserDeny.command("on")
+for (const input of [{ action: "snapshot" }, { action: "get", property: "url" }]) {
+  assert.match((await browserDeny.requestBrowser(input)).reason, /Denied/)
+}
 assert.match((await browserDeny.requestBrowser(browserClick, context(), { toolName: "read" })).reason, /Denied/)
 assert.match((await browserDeny.requestBrowser({ action: "fill", ref: "@e1", text: "/workspace/project/.env" })).reason, /sensitive path/)
 assert.equal(await browserDeny.requestBrowser({ action: "wait", milliseconds: 1 }), undefined, "Auto approves asks, not denies")

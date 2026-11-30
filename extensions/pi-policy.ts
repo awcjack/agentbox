@@ -171,7 +171,7 @@ function isObject(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value)
 }
 
-/** Only the run loop's concrete fast-path actions cross this seam. Never run
+/** Only concrete browser observations and inputs cross this seam. Never run
  * another loop or import the executor; policy also loads without browser.
  */
 function nestedBrowserInput(value: unknown): Record<string, unknown> {
@@ -183,11 +183,12 @@ function nestedBrowserInput(value: unknown): Record<string, unknown> {
     Object.defineProperty(input, key, { value: descriptor.value, enumerable: true })
   }
   const fields: Record<string, string[]> = {
-    click: ["ref"], fill: ["ref", "text"], scroll: ["direction", "amount"], wait: ["milliseconds"],
+    snapshot: [], get: ["property"], click: ["ref"], fill: ["ref", "text"], scroll: ["direction", "amount"], wait: ["milliseconds"],
   }
   const action = input.action
   if (typeof action !== "string" || !Object.hasOwn(fields, action)
     || Object.keys(input).some(key => key !== "action" && !fields[action].includes(key))) throw new Error("Invalid browser action")
+  if (action === "get" && (!Object.hasOwn(input, "property") || input.property !== "url")) throw new Error("Invalid browser property")
   const integer = (key: string, min: number, max: number) =>
     Number.isInteger(input[key]) && (input[key] as number) >= min && (input[key] as number) <= max
   if ((action === "click" || action === "fill") && (typeof input.ref !== "string" || !/^@e[1-9][0-9]{0,8}$/.test(input.ref))) throw new Error("Invalid browser reference")
