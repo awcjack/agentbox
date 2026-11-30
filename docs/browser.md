@@ -56,6 +56,26 @@ container and Pi processes to pick up the new image and mounted configuration.
 A UI refresh alone is insufficient. Builds/tests are not deployment or activation;
 perform any host rollout separately under the host's operational procedure.
 
+## Ordered actions in one tool call
+
+After opening a page and inspecting its controls, use `action: "sequence"` when you already know the next actions. For example, the model can fill a search box, submit the form and receive the results snapshot in **one browser tool call**:
+
+```json
+{
+  "action": "sequence",
+  "actions": [
+    { "action": "fill", "role": "searchbox", "name": "Search", "text": "train times" },
+    { "action": "click", "role": "button", "name": "Search" }
+  ]
+}
+```
+
+The list is executed **in order**, not in parallel. There is no Decisions request, API key or separate configuration. The managed policy still checks each concrete input and each snapshot/URL read, including revalidation; approvals (and any configured policy review) still apply. Nested actions do not emit separate Pi `tool_call` hooks. This reduces browser-planning turns, not necessarily local browser commands or approval prompts.
+
+Supply 1–16 actions: `click` or `fill` by exact unique role and name, `scroll` by direction and optional amount, or `wait` for up to 1000 ms. Fill text is literal (up to 2000 characters); do not supply secrets. The entire list is validated before the first action. Each target is resolved against a fresh snapshot and rechecked after authorization. Keep the sequence on one origin: if a click navigates elsewhere, inspect that page before sending more inputs. The sequence stops rather than guessing on a missing/ambiguous target, changed observation during approval, takeover, denial, timeout (120 s total), or command failure.
+
+The result reports `completed` and `total` in `details.sequence`, plus the final snapshot or the observation explaining a target mismatch when available. **A handoff is not a rollback**: completed steps remain applied, and an input that failed to return may also have taken effect. Do not replay the sequence. Inspect before continuing; use `close` if the browser reports uncertain state. `done` means the listed commands completed, not that the site achieved the intended outcome. If the next target depends on the results, choose it in the next model turn instead of guessing ahead.
+
 ## Bounded Decisions runs (opt-in)
 
 This is a conservative bounded workflow helper, **not a fully autonomous browser**.

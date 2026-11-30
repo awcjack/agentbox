@@ -871,7 +871,7 @@ Screenshots render inline in chat. The RPC **Browser** pane adds bounded main-ta
 preview and explicit, expiring human takeover; it never starts an unopened browser.
 Viewing requires `browser:read`; takeover also requires `browser:control`, alongside
 session scopes and profile permissions. There are no public CDP/stream/download
-endpoints. Optional `settings.browser.decisions.enable` adds bounded OpenAI
+endpoints. Use [`action: "sequence"`](docs/browser.md#ordered-actions-in-one-tool-call) for a known list of clicks, fills, scrolls or waits: one tool call executes them in order and returns the final snapshot, without a Decisions request. Optional `settings.browser.decisions.enable` adds bounded OpenAI
 Decisions runs using a server-side API-key environment reference. Pi supplies
 permitted actions; Decisions selects among them without a main-model round trip
 per step. Managed policy and takeover checks still apply. It sends page text to
