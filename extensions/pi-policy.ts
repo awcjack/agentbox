@@ -198,14 +198,16 @@ function nestedBrowserInput(value: unknown): Record<string, unknown> {
   for (const key of Reflect.ownKeys(value)) {
     const descriptor = Object.getOwnPropertyDescriptor(value, key)!
     if (typeof key !== "string" || !descriptor.enumerable || !("value" in descriptor)) throw new Error("Invalid browser input")
-    Object.defineProperty(input, key, { value: descriptor.value, enumerable: true })
+    const normalized = key === "identity" && descriptor.value === "" ? "default" : descriptor.value
+    Object.defineProperty(input, key, { value: normalized, enumerable: true })
   }
   const fields: Record<string, string[]> = {
     snapshot: [], get: ["property"], click: ["ref"], fill: ["ref", "text"], scroll: ["direction", "amount"], wait: ["milliseconds"],
   }
   const action = input.action
   if (typeof action !== "string" || !Object.hasOwn(fields, action)
-    || Object.keys(input).some(key => key !== "action" && !fields[action].includes(key))) throw new Error("Invalid browser action")
+    || Object.keys(input).some(key => key !== "action" && key !== "identity" && !fields[action].includes(key))) throw new Error("Invalid browser action")
+  if (Object.hasOwn(input, "identity") && (typeof input.identity !== "string" || !/^[a-z][a-z0-9_-]{0,31}$/.test(input.identity))) throw new Error("Invalid browser identity")
   if (action === "get" && (!Object.hasOwn(input, "property") || input.property !== "url")) throw new Error("Invalid browser property")
   const integer = (key: string, min: number, max: number) =>
     Number.isInteger(input[key]) && (input[key] as number) >= min && (input[key] as number) <= max

@@ -1249,14 +1249,16 @@ const browserAllow = harness(allowConfig, {}, false)
 assert.equal((await browserAllow.requestBrowser(browserClick)).block, true, "no active session fails closed")
 await browserAllow.lifecycle("session_start")
 for (const input of [{ action: "snapshot" }, { action: "get", property: "url" }, browserClick, { action: "fill", ref: "@e2", text: "hello" },
-  { action: "scroll" }, { action: "scroll", direction: "up", amount: 2000 }, { action: "wait", milliseconds: 1 }]) {
+  { action: "scroll" }, { action: "scroll", direction: "up", amount: 2000 }, { action: "wait", milliseconds: 1 },
+  { ...browserClick, identity: "work" }, { ...browserClick, identity: "" }, { action: "snapshot", identity: "personal" }, { action: "get", property: "url", identity: "default" }]) {
   assert.equal(await browserAllow.requestBrowser(input), undefined)
 }
 for (const input of [null, [], {}, { action: "run" }, { action: "open", url: "https://example.com" },
   { action: "sequence", actions: [] }, { action: "snapshot", ref: "@e1" }, { action: "get" },
   { action: "get", property: "text" }, { action: "get", property: "title" }, { action: "get", property: "url", ref: "@e1" },
   { action: "unknown" }, { action: "toString" }, { action: "click" }, { action: "click", ref: "#submit" },
-  { ...browserClick, toolName: "read" }, { action: "fill", ref: "@e1" },
+  { ...browserClick, toolName: "read" }, { ...browserClick, identity: "../work" }, { ...browserClick, identity: " " },
+  { ...browserClick, identity: null }, { ...browserClick, identity: "a".repeat(33) }, { action: "fill", ref: "@e1" },
   { action: "fill", ref: "@e1", text: "x".repeat(10001) }, { action: "fill", ref: "@e1", text: "\u0000" },
   { action: "scroll", direction: "sideways" }, { action: "scroll", amount: 0 }, { action: "scroll", amount: 1.5 },
   { action: "wait", milliseconds: 10001 }, { action: "wait", milliseconds: "1" },
