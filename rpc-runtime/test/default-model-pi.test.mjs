@@ -57,20 +57,20 @@ test("saved model and thinking defaults survive live selections and restore in n
   const temporary = { provider: "openai", model: "gpt-4o-mini" };
   const first = await create();
   assert.deepEqual(await model(first), temporary);
-  // Direct Settings selection must save a default without changing live state.
-  await rpc(first, { type: "prompt", message: `/agentbox-defaults model ${saved.provider}/${saved.model}` });
+  // One Settings save persists all defaults without changing live state.
+  await rpc(first, { type: "prompt", message: `/agentbox-defaults save ${saved.provider}/${saved.model} high off` });
   assert.deepEqual(await model(first), temporary);
   assert.deepEqual(JSON.parse(await readFile(settingsPath)).agentboxDefaultModel, saved);
   const metadata = (await request(`/v1/sessions/${first.id}`)).session;
-  assert.deepEqual(metadata.defaultModel, { scope: "global", model: { provider: saved.provider, id: saved.model }, thinkingLevel: "high" });
+  assert.deepEqual(metadata.defaultModel, { scope: "global", model: { provider: saved.provider, id: saved.model }, thinkingLevel: "high", auto: false });
   // Save default thinking without changing this non-reasoning live session.
-  await rpc(first, { type: "prompt", message: "/agentbox-defaults thinking low" });
+  await rpc(first, { type: "prompt", message: `/agentbox-defaults save ${saved.provider}/${saved.model} low off` });
   assert.equal((await rpc(first, { type: "get_state" })).thinkingLevel, "off");
   assert.equal(JSON.parse(await readFile(settingsPath)).agentboxDefaultThinkingLevel, "low");
   assert.equal((await request(`/v1/sessions/${first.id}`)).session.defaultModel.thinkingLevel, "low");
   await rpc(first, { type: "set_model", provider: saved.provider, modelId: saved.model });
   await rpc(first, { type: "set_thinking_level", level: "high" });
-  // Exactly the command sent by web Settings / Save current model.
+  // Legacy per-setting commands remain available to CLI users.
   await rpc(first, { type: "prompt", message: "/agentbox-defaults model current" });
   assert.deepEqual(JSON.parse(await readFile(settingsPath)).agentboxDefaultModel, saved);
   await rpc(first, { type: "set_model", provider: temporary.provider, modelId: temporary.model });

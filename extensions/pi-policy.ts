@@ -112,6 +112,7 @@ export interface AgentboxDefaultsStore {
   setModel(provider: string, model: string): Promise<void>
   setThinking(level: DefaultThinkingLevel): Promise<void>
   setAuto(enabled: boolean): Promise<void>
+  setDefaults(provider: string, model: string, thinking: DefaultThinkingLevel, auto: boolean): Promise<void>
 }
 
 /** Global only: project settings must never grant persistent auto authorization. */
@@ -152,6 +153,15 @@ export async function createAgentboxDefaultsStore(
       storage.withLock("global", (current: string | undefined) =>
         JSON.stringify({ ...parse(current), defaultThinkingLevel: level,
           agentboxDefaultThinkingLevel: level }, null, 2) + "\n")
+    },
+    async setDefaults(provider, model, thinking, auto) {
+      if (!isThinkingLevel(thinking) || typeof auto !== "boolean") throw new Error("Invalid defaults")
+      // All three choices share one lock/write: cancellation or a failed write
+      // cannot leave a partially saved model/thinking/auto selection.
+      storage.withLock("global", (current: string | undefined) =>
+        JSON.stringify({ ...parse(current), defaultProvider: provider, defaultModel: model,
+          agentboxDefaultModel: { provider, model }, defaultThinkingLevel: thinking,
+          agentboxDefaultThinkingLevel: thinking, agentboxAutoDefault: auto }, null, 2) + "\n")
     },
     async setAuto(enabled) {
       storage.withLock("global", (current: string | undefined) =>
@@ -949,18 +959,19 @@ export function createPiPolicyExtension(dependencies: PiPolicyDependencies = {})
       const model = saved?.model ?? settings.defaultModel
       if (ctx.mode === "rpc") ctx.ui.setStatus("agentbox-default-model", JSON.stringify({
         scope: "global", model: typeof provider === "string" && typeof model === "string" ? { provider, id: model } : null,
-        thinkingLevel: savedDefaultThinking(settings) ?? null,
+        thinkingLevel: savedDefaultThinking(settings) ?? null, auto: settings.agentboxAutoDefault === true,
       }))
     }
     pi.registerCommand("agentbox-defaults", {
-      description: "Persistent defaults: status | model current | model <provider>/<id> | thinking <level> | auto on|off",
+      description: "Persistent defaults: save <provider>/<id> <thinking> <on|off> | status | model current | model <provider>/<id> | thinking <level> | auto on|off",
       handler: async (args, ctx) => {
         const rawValue = args.trim().replace(/\s+/g, " ")
         const target = /^model ([^\s/]+)\/(\S+)$/i.exec(rawValue)
-        const value = target ? rawValue : rawValue.toLowerCase()
+        const batch = /^save ([^\s/]+)\/(\S+) (off|minimal|low|medium|high|xhigh|max) (on|off)$/i.exec(rawValue)
+        const value = target || batch ? rawValue : rawValue.toLowerCase()
         const thinking = value.startsWith("thinking ") ? value.slice("thinking ".length) : undefined
-        if (!["", "status", "model current", "auto on", "auto off"].includes(value) && !target && !isThinkingLevel(thinking)) {
-          ctx.ui.notify("Usage: /agentbox-defaults [status|model current|model <provider>/<id>|thinking off|minimal|low|medium|high|xhigh|max|auto on|auto off]", "error")
+        if (!["", "status", "model current", "auto on", "auto off"].includes(value) && !target && !batch && !isThinkingLevel(thinking)) {
+          ctx.ui.notify("Usage: /agentbox-defaults [save <provider>/<id> <thinking> <on|off>|status|model current|model <provider>/<id>|thinking <level>|auto on|auto off]", "error")
           return
         }
         const epoch = session
@@ -969,7 +980,12 @@ export function createPiPolicyExtension(dependencies: PiPolicyDependencies = {})
             ctx.ui.notify("Persistent defaults are unavailable in child sessions.", "warning")
             return
           }
-          if (value === "auto on") {
+          const selectedDefaults = batch ? ctx.modelRegistry.find(batch[1], batch[2]) : undefined
+          if (batch && !selectedDefaults) {
+            ctx.ui.notify("Unknown default model; nothing saved.", "error")
+            return
+          }
+          if (value === "auto on" || batch?.[4].toLowerCase() === "on") {
             if (!ctx.hasUI || !await ctx.ui.confirm("Enable auto by default?",
               "WARNING: Future fresh sessions will automatically approve all asks, including arbitrary non-denied shell commands. This is broad authorization, not a sandbox. Managed denials and safety guards still apply. The current session will not change.",
               { signal: epoch.signal })) return
@@ -977,7 +993,9 @@ export function createPiPolicyExtension(dependencies: PiPolicyDependencies = {})
           if (epoch !== session || epoch.signal.aborted) return
           const store = await (dependencies.defaultsStore ?? createAgentboxDefaultsStore)(ctx.cwd)
           if (epoch !== session || epoch.signal.aborted) return
-          if (value === "model current") {
+          if (batch && selectedDefaults) {
+            await store.setDefaults(selectedDefaults.provider, selectedDefaults.id, batch[3].toLowerCase() as DefaultThinkingLevel, batch[4].toLowerCase() === "on")
+          } else if (value === "model current") {
             if (!ctx.model) {
               ctx.ui.notify("No current model to save.", "error")
               return
@@ -1000,7 +1018,7 @@ export function createPiPolicyExtension(dependencies: PiPolicyDependencies = {})
           if (epoch !== session || epoch.signal.aborted) return
           const model = savedDefaultModel(settings)
           publishDefaultModel(ctx, settings)
-          ctx.ui.notify(`Global defaults: model ${model?.provider ?? settings.defaultProvider ?? "(unset)"}/${model?.model ?? settings.defaultModel ?? "(unset)"}; thinking ${savedDefaultThinking(settings) ?? "(unset)"}; auto ${settings.agentboxAutoDefault === true ? "on" : "off"}${available ? "" : " (unavailable in managed policy)"}. Live auto: ${autoEnabled ? "on" : "off"}. Defaults apply to future fresh sessions; current session unchanged.`, "info")
+          ctx.ui.notify(`Global defaults: model ${model?.provider ?? settings.defaultProvider ?? "(unset)"}/${model?.model ?? settings.defaultModel ?? "(unset)"}; thinking ${savedDefaultThinking(settings) ?? "(unset)"}; auto ${settings.agentboxAutoDefault === true ? "on" : "off"}${available ? "" : " (unavailable in managed policy)"}. Applies to new sessions.`, "info")
         } catch {
           if (epoch === session && !epoch.signal.aborted) ctx.ui.notify("Could not read/save global Pi settings.json; defaults were not confirmed saved.", "error")
         }

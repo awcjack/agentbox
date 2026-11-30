@@ -22,6 +22,10 @@ function harness(saved: unknown, available = true, overrides: any = {}) {
       { tools: ["write"], patterns: ["*"], decision: "deny" },
     ], auto: { enable: available } }),
     defaultsStore: async () => ({ read: () => settings,
+      setDefaults: async (provider, model, thinking, auto) => { writes++; Object.assign(settings, {
+        defaultProvider: provider, defaultModel: model, agentboxDefaultModel: { provider, model },
+        defaultThinkingLevel: thinking, agentboxDefaultThinkingLevel: thinking, agentboxAutoDefault: auto,
+      }) },
       setAuto: async enabled => { writes++; settings.agentboxAutoDefault = enabled },
       setThinking: async level => { writes++; Object.assign(settings, { defaultThinkingLevel: level, agentboxDefaultThinkingLevel: level }) },
       setModel: async (provider, model) => { writes++; Object.assign(settings, { defaultProvider: provider, defaultModel: model, agentboxDefaultModel: { provider, model } }) },
@@ -180,14 +184,14 @@ assert.deepEqual(unavailable.settings.agentboxDefaultModel, { provider: "missing
 const direct = harness(false)
 direct.ctx.mode = "rpc"
 await direct.start("resume")
-assert.deepEqual(JSON.parse(direct.statuses.get("agentbox-default-model")!), { scope: "global", model: null, thinkingLevel: null })
+assert.deepEqual(JSON.parse(direct.statuses.get("agentbox-default-model")!), { scope: "global", model: null, thinkingLevel: null, auto: false })
 direct.settings.defaultThinkingLevel = "high"
 await direct.command("model codex-work/Org/TargetModel")
 assert.deepEqual(direct.settings.agentboxDefaultModel, { provider: "codex-work", model: "Org/TargetModel" })
 assert.deepEqual(direct.selected, [])
 assert.equal(direct.ctx.model.provider, "example")
 assert.deepEqual(JSON.parse(direct.statuses.get("agentbox-default-model")!), {
-  scope: "global", model: { provider: "codex-work", id: "Org/TargetModel" }, thinkingLevel: "high",
+  scope: "global", model: { provider: "codex-work", id: "Org/TargetModel" }, thinkingLevel: "high", auto: false,
 })
 direct.ctx.modelRegistry.find = () => undefined
 await direct.command("model missing/model")
@@ -248,6 +252,7 @@ for (const overrides of [
   assert.deepEqual(probe.thinking, [])
   if (overrides.env) {
     await probe.command("thinking high")
+    await probe.command("save p/m high off")
     assert.equal(probe.writes(), 0)
   }
 }
@@ -262,6 +267,52 @@ assert.equal(explicitThinking.ctx.thinkingLevel, "low")
 const failedThinking = harness(false, true, { defaultsStore: async () => ({ setThinking: async () => { throw Error("write failed") } }) })
 await failedThinking.command("thinking high")
 assert.match(failedThinking.notices.at(-1)!, /not confirmed saved/)
+
+// Combined saves are all-or-nothing, including auto-on confirmation.
+for (const auto of ["off", "on"]) {
+  const probe = harness(false)
+  probe.ctx.mode = "rpc"
+  if (auto === "on") {
+    const before = { ...probe.settings }
+    await probe.command("save codex-work/Org/TargetModel high on")
+    assert.deepEqual(probe.settings, before)
+    assert.equal(probe.writes(), 0)
+    probe.ctx.hasUI = false
+    await probe.command("save codex-work/Org/TargetModel high on")
+    assert.equal(probe.writes(), 0)
+    probe.ctx.hasUI = true
+    probe.confirm()
+  }
+  await probe.command(`save codex-work/Org/TargetModel high ${auto}`)
+  assert.equal(probe.writes(), 1)
+  assert.deepEqual(probe.settings.agentboxDefaultModel, { provider: "codex-work", model: "Org/TargetModel" })
+  assert.equal(probe.settings.agentboxDefaultThinkingLevel, "high")
+  assert.equal(probe.settings.agentboxAutoDefault, auto === "on")
+  assert.equal(probe.ctx.model.provider, "example")
+  assert.equal(probe.ctx.thinkingLevel, "medium")
+  assert.equal(probe.enabled(), false)
+  assert.deepEqual(JSON.parse(probe.statuses.get("agentbox-default-model")!), {
+    scope: "global", model: { provider: "codex-work", id: "Org/TargetModel" }, thinkingLevel: "high", auto: auto === "on",
+  })
+}
+for (const arg of ["save p/m high", "save p/m invalid on", "save p/m high yes", "save p/m high off extra"]) {
+  const probe = harness(false)
+  await probe.command(arg)
+  assert.equal(probe.writes(), 0)
+  assert.match(probe.notices.at(-1)!, /Usage:/)
+}
+const unknownBatch = harness(false)
+unknownBatch.ctx.modelRegistry.find = () => undefined
+await unknownBatch.command("save missing/model high off")
+assert.equal(unknownBatch.writes(), 0)
+assert.match(unknownBatch.notices.at(-1)!, /Unknown default model/)
+const cancelledBatch = harness(false)
+cancelledBatch.ctx.ui.confirm = async () => { await cancelledBatch.event("session_shutdown"); return true }
+await cancelledBatch.command("save p/m high on")
+assert.equal(cancelledBatch.writes(), 0)
+const failedBatch = harness(false, true, { defaultsStore: async () => ({ setDefaults: async () => { throw Error("write failed") } }) })
+await failedBatch.command("save p/m high off")
+assert.match(failedBatch.notices.at(-1)!, /not confirmed saved/)
 
 // Integration against the installed Pi package; no global user files touched.
 if (process.argv[2]) {
@@ -306,6 +357,12 @@ if (process.argv[2]) {
     assert.deepEqual(store.read().agentboxDefaultModel, { provider: "example", model: "model-id" })
     assert.equal(store.read().theme, "dark")
     await assert.rejects(store.setThinking("invalid" as any))
+    await store.setDefaults("combined", "Org/Model", "xhigh", true)
+    assert.deepEqual(store.read(), {
+      defaultProvider: "combined", defaultModel: "Org/Model", agentboxDefaultModel: { provider: "combined", model: "Org/Model" },
+      defaultThinkingLevel: "xhigh", agentboxDefaultThinkingLevel: "xhigh", agentboxAutoDefault: true, theme: "dark",
+    })
+    await assert.rejects(store.setDefaults("p", "m", "invalid" as any, false))
     await store.setAuto(false)
     assert.equal(store.read().agentboxAutoDefault, false)
     // Exercise actual Jiti SDK import resolution, not only the injected store.
@@ -340,6 +397,7 @@ if (process.argv[2]) {
       await assert.rejects(store.setAuto(true))
       await assert.rejects(store.setModel("x", "y"))
       await assert.rejects(store.setThinking("high"))
+      await assert.rejects(store.setDefaults("p", "m", "high", false))
       assert.equal(readFileSync(path, "utf8"), malformed)
     }
   } finally { rmSync(root, { recursive: true, force: true }) }

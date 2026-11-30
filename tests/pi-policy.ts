@@ -47,7 +47,7 @@ function harness(config: string | Error = allowConfig, overrides: any = {}, star
     },
     signal: async (state: string) => { signals.push(state) },
     // Policy fixtures must not load SDK settings or read global user defaults.
-    defaultsStore: async () => ({ read: () => ({}), setAuto: async () => {}, setModel: async () => {}, setThinking: async () => {} }),
+    defaultsStore: async () => ({ read: () => ({}), setAuto: async () => {}, setModel: async () => {}, setThinking: async () => {}, setDefaults: async () => {} }),
     ...overrides,
   })(pi)
   const command = (args: string, ctx = context()) => commands.get("auto").handler(args, ctx)
@@ -889,7 +889,7 @@ toggleContext.ui = { setStatus: (key: string, value: string) => {
   }
 }, notify: () => {}, select: async () => { togglePrompts++; return "Allow once" } }
 await toggled.lifecycle("session_start", toggleContext)
-assert.deepEqual(defaultStatuses, [{ scope: "global", model: null, thinkingLevel: null }])
+assert.deepEqual(defaultStatuses, [{ scope: "global", model: null, thinkingLevel: null, auto: false }])
 assert.deepEqual(statuses.at(-1), { available: true, enabled: false })
 assert.equal(await call(toggled.toolCall, "read", { path: "README.md" }, toggleContext), undefined)
 assert.equal(toggleModels, 0); assert.equal(togglePrompts, 1)

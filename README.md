@@ -713,6 +713,8 @@ every call, and denials always apply.
 
 - `/agentbox-defaults` or `/agentbox-defaults status`: show saved model/thinking/auto,
   policy availability, and live auto state.
+- `/agentbox-defaults save <provider>/<id> <thinking> <on|off>`: save model,
+  thinking, and auto together. Auto on requires confirmation; cancelling saves nothing.
 - `/agentbox-defaults model current`: save the current provider/model pair.
 - `/agentbox-defaults model <provider>/<id>`: save a catalog model directly,
   without switching the current session. Defaults are global across projects

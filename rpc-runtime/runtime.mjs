@@ -1072,6 +1072,7 @@ class Session extends EventEmitter {
           if (value.thinkingLevel === null || ["off", "minimal", "low", "medium", "high", "xhigh", "max"].includes(value.thinkingLevel)) {
             this.defaultModel.thinkingLevel = value.thinkingLevel;
           }
+          if (typeof value.auto === "boolean") this.defaultModel.auto = value.auto;
         }
       } catch { /* Missing or malformed status is unknown, not unset. */ }
     }
