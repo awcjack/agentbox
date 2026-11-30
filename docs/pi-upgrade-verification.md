@@ -10,8 +10,13 @@ Only the Pi-specific `nixpkgs-unstable` input changed, to
 are unchanged. Since unstable has dropped Intel macOS, `x86_64-darwin` builds
 that same upstream Pi recipe with Agentbox's existing 26.05 package set. Other
 platforms use unstable's Pi package directly. Pi keeps Agentbox's startup
-registration barrier and RPC model refresh patches; the upstream model catalogs
-replace the old OpenAI backport.
+registration barrier and RPC model refresh patches. The upstream model catalogs
+replace the old OpenAI backport; there are no Agentbox-pinned model additions.
+`patches/pi-public-openai-catalogs.patch` lets the complete public OpenAI/Codex
+catalogs refresh without a native login. The work extension refreshes those
+catalogs before initial model selection, using Pi's persisted cache, four-hour
+TTL, ETags, offline policy and bounded requests. Codex Work mirrors the native
+catalog; user overrides retain precedence.
 
 ## Evaluate and build Pi
 
@@ -33,8 +38,11 @@ nix build 'path:.#pi-coding-agent' --out-link result-pi-1.5.2 \
 
 These use the packaged, patched Pi where the test needs upstream integration.
 The Codex check includes the deterministic startup-refresh barrier and real,
-offline RPC restoration/catalog-refresh regressions. No live credentials or
-model calls are needed.
+offline RPC restoration/catalog-refresh regressions. It also mocks complete
+public catalog downloads with arbitrary new model IDs, checking cold startup,
+work-only login, persisted model types, TTL/ETag revalidation, forced refresh,
+live alias updates, failures/cancellation, and offline restart. No live
+credentials or model calls are needed.
 
 ```sh
 nix build \

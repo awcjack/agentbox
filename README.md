@@ -492,10 +492,11 @@ own stored login and native OAuth refresh; it neither replaces nor copies the
 existing `openai-codex` login. Use interactive `/login` and `/logout` for the
 work alias, not the wrapper's extension-free `pi auth` command.
 
-The work alias loads the native provider's local catalog (cached remote models
-and `models.json` metadata) before CLI/default/session model resolution, then
-mirrors the live registry after startup. Credentials and configured auth headers
-remain separate; catalog bootstrap performs no network requests or token refresh.
+Before CLI/default/session model resolution, the work extension refreshes the
+**complete published OpenAI and Codex catalogs** from pi.dev, then mirrors the
+live Codex registry after startup. Catalog metadata is public: fetching it needs
+neither a native login nor token refresh, including when only Codex Work is
+signed in. Credentials and configured auth headers remain separate.
 Agentbox patches Pi 1.5.2 to batch startup provider registrations before one
 awaited catalog/auth refresh, preventing intermittent account fallback on resume
 and missing aliases in new-session model lists. The web model picker loads after
@@ -514,15 +515,22 @@ Reply badges show the model/provider recorded on each old reply.
 The Pi-only `nixpkgs-unstable` pin supplies **Pi 1.5.2**. Its upstream offline
 OpenAI API and Codex catalogs already include **GPT-6.1 Sol**, **GPT-6.1 Terra**,
 and OpenAI's `chat-latest`, `gpt-5.6-cyber`, `gpt-daybreak-blue-latest`, and
-`gpt-daybreak-red-latest`; Agentbox no longer carries a model-catalog backport.
+`gpt-daybreak-red-latest`. Newer models are discovered dynamically, not added to
+an Agentbox-maintained model list.
 Provider-specific metadata comes from [Pi's OpenAI catalog](https://pi.dev/api/models/providers/openai)
 and [Codex catalog](https://pi.dev/api/models/providers/openai-codex). Native catalog
 refreshes remain authoritative. Select `/model openai/gpt-6.1-sol`,
 `/model openai-codex/gpt-6.1-sol`, or `/model codex-work/gpt-6.1-sol`.
-Codex Sol 6.1 and Terra 6.1 use the published 500,000-token context; the OpenAI
-API variants use 272,000. The CLI and RPC UI share this catalog; RPC **Refresh**
-fetches current published metadata. Codex Work mirrors the native Codex catalog,
-so no separate model list is needed. Authentication and
+All published model types and metadata for `openai` and `openai-codex` are fetched
+and persisted in `~/.pi/agent/models-store.json`, independently of provider login.
+Pi revalidates stale catalogs at startup (four-hour TTL, conditional ETag requests);
+RPC **Refresh** and `pi update --models` bypass that TTL. Startup requests have a
+ten-second deadline. Failed requests retain cached data; `PI_OFFLINE` forbids
+network access and uses cached metadata plus the bundled fallback. Without a
+successful fetch/cache, a newer model may not be available offline.
+The CLI and RPC UI share this catalog. Codex Work mirrors the live native Codex
+chat catalog, so no separate fetch, cache, or model list is needed. `models.json`
+overrides remain authoritative. Authentication and
 account entitlements still determine which models you can use. Rebuild/redeploy
 the image to upgrade Pi; `pi update --models` refreshes metadata only.
 When customizing `agentboxImage.override`, retain its bundled `pi-coding-agent`:
