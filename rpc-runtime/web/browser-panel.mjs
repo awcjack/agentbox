@@ -3,13 +3,15 @@ import { createPreviewInput, previewPoint, previewWheel } from "./browser-input.
 // Live browser state is deliberately memory-only and bound to one native conversation.
 export const FRAME_TTL = 5_000, LEASE_TTL = 30_000, RENEW_INTERVAL = 10_000;
 const id = (value) => typeof value === "string" && value.length > 0 && value.length <= 512;
+const identityName = (value) => typeof value === "string" && /^[a-z][a-z0-9_-]{0,31}$/.test(value);
+const responseIdentity = (value) => value?.identity === undefined ? "default" : value.identity;
 const refPattern = /^@e[1-9][0-9]{0,8}$/;
 const timestamp = (value) => Number.isSafeInteger(value) && value >= 0;
 const monotonicNow = () => performance.now();
 function invalid() { throw Object.assign(new Error("Invalid browser response. Close and reopen Browser to reconnect."), { code: "invalid_browser_response" }); }
 
-export function validateFrame(frame, nativeSessionId) {
-  if (frame?.version !== 1 || frame.nativeSessionId !== nativeSessionId || !id(frame.browserSessionId)
+export function validateFrame(frame, nativeSessionId, identity = "default") {
+  if (responseIdentity(frame) !== identity || frame?.version !== 1 || frame.nativeSessionId !== nativeSessionId || !id(frame.browserSessionId)
     || !id(frame.frameId) || !timestamp(frame.createdAt) || !timestamp(frame.serverTime)
     || !Number.isInteger(frame.width) || frame.width < 320 || frame.width > 2560 || !Number.isInteger(frame.height) || frame.height < 240 || frame.height > 1600 || frame.mimeType !== "image/jpeg"
     || typeof frame.data !== "string" || frame.data.length > 819200 || !frame.data.length
@@ -55,6 +57,7 @@ export function createBrowserController({ sessionId, nativeSessionId, request, o
   if (!id(sessionId) || !id(nativeSessionId)) throw new Error("A live native session is required.");
   const base = `/v1/sessions/${encodeURIComponent(sessionId)}/browser`;
   const connecting = "Connecting to the main conversation's browser…", paused = "Browser preview paused while this tab is hidden.";
+  let identity = "default", identities = [{ name: "default", ready: false }];
   let reads = new AbortController();
   let disposed = false, started = false, polling = false, busy = false, revision = 0, failures = 0, pendingOperation = "", lastPollAt = -Infinity;
   let status = null, frame = null, frameDeadline = -Infinity, lease = null, message = visible ? connecting : paused, controlError = "";
@@ -64,7 +67,7 @@ export function createBrowserController({ sessionId, nativeSessionId, request, o
     const fresh = Boolean(frame && frameDeadline > time);
     const held = Boolean(lease && lease.deadline > time);
     const control = visible && !disposed && !busy && status?.permissions.control === true && status?.capabilities.takeover === true;
-    return { status, frame, frameDeadline, message, busy, pendingOperation, disposed, held, fresh,
+    return { identity, identities, canSwitchIdentity: !disposed && !busy && !held, status, frame, frameDeadline, message, busy, pendingOperation, disposed, held, fresh,
       canAcquire: control && status.ready === true && status.control.mode === "agent" && !held,
       canInput: control && held && fresh,
       canRelease: visible && !disposed && !busy && held };
@@ -76,13 +79,13 @@ export function createBrowserController({ sessionId, nativeSessionId, request, o
     if (deadlines.length) freshnessTimer = setTimer(emit, Math.min(...deadlines) - now());
     onChange(getState());
   }
-  const call = (suffix, body, signal) => request(`${base}${suffix}`, { nativeSessionId, ...(body ? { body } : {}), ...(signal ? { signal } : {}) });
-  function binding(value, browserId = status?.browserSessionId) {
-    if (value?.version !== 1 || value.nativeSessionId !== nativeSessionId || !id(value.browserSessionId) || (browserId && value.browserSessionId !== browserId)) invalid();
+  const call = (suffix, body, signal, ownIdentity = identity) => request(`${base}${suffix}${!body && ownIdentity !== "default" ? `?identity=${encodeURIComponent(ownIdentity)}` : ""}`, { nativeSessionId, ...(body ? { body: { identity: ownIdentity, ...body } } : {}), ...(signal ? { signal } : {}) });
+  function binding(value, browserId = status?.browserSessionId, ownIdentity = identity) {
+    if (responseIdentity(value) !== ownIdentity || value?.version !== 1 || value.nativeSessionId !== nativeSessionId || !id(value.browserSessionId) || (browserId && value.browserSessionId !== browserId)) invalid();
   }
   function bestRelease(oldLease) {
     if (!oldLease) return;
-    void call("/control", { operation: "release", browserSessionId: oldLease.browserSessionId, leaseId: oldLease.leaseId }).catch(() => {});
+    void call("/control", { operation: "release", browserSessionId: oldLease.browserSessionId, leaseId: oldLease.leaseId }, undefined, responseIdentity(oldLease)).catch(() => {});
   }
   function forgetLease(release = true) {
     clearTimer(renewTimer);
@@ -98,7 +101,7 @@ export function createBrowserController({ sessionId, nativeSessionId, request, o
     if (disposed || !visible || polling) return;
     if (busy) { schedulePoll(250); return; }
     const { signal } = reads;
-    polling = true;
+    polling = signal;
     lastPollAt = now();
     let ownRevision = revision;
     try {
@@ -117,6 +120,13 @@ export function createBrowserController({ sessionId, nativeSessionId, request, o
         controlError = "";
         ownRevision = revision;
       }
+      const known = next.identities === undefined && identity === "default" ? [{ name: "default", ready: next.ready }] : next.identities;
+      if (!Array.isArray(known) || !known.length || known.length > 8
+        || known.some(entry => !identityName(entry?.name) || typeof entry.ready !== "boolean")
+        || new Set(known.map(entry => entry.name)).size !== known.length
+        || !known.some(entry => entry.name === "default")
+        || !known.some(entry => entry.name === identity && entry.ready === next.ready)) invalid();
+      identities = known.map(({ name, ready }) => ({ name, ready }));
       status = next;
       if (lease && (!next.ready || next.permissions.control !== true || next.capabilities.takeover !== true || next.control.mode !== "human" || lease.deadline <= now())) {
         forgetLease(); ownRevision = revision;
@@ -130,7 +140,7 @@ export function createBrowserController({ sessionId, nativeSessionId, request, o
       const sentAt = now();
       const nextFrame = await call("/frame", undefined, signal);
       if (disposed || ownRevision !== revision) return;
-      validateFrame(nextFrame, nativeSessionId);
+      validateFrame(nextFrame, nativeSessionId, identity);
       if (nextFrame.browserSessionId !== status.browserSessionId) {
         // The agent can close/reopen between the two reads. Never show a
         // mismatched frame or bind to it: rediscover through status instead.
@@ -159,6 +169,9 @@ export function createBrowserController({ sessionId, nativeSessionId, request, o
         clearTimer(renewTimer); clearTimer(freshnessTimer); onChange(getState());
       } else emit();
     } finally {
+      // A selection can start a new poll before an aborted read settles.
+      // The old read must neither clear its single-flight guard nor reschedule it.
+      if (polling !== signal) return;
       polling = false;
       if (signal.aborted) schedulePoll(0); // A hide/show can occur before the old read settles.
       else if (failures) schedulePoll(Math.min(8000, 1000 * 2 ** failures)); else refreshSoon();
@@ -180,7 +193,7 @@ export function createBrowserController({ sessionId, nativeSessionId, request, o
     catch (error) { message = controlError = error.message; emit(); return false; }
     controlError = "";
     const browserSessionId = status.browserSessionId;
-    const body = { operation, browserSessionId, ...(operation !== "acquire" ? { leaseId: lease.leaseId } : {}), ...(action ? { frameId: frame.frameId, request: action } : {}) };
+    const body = { identity, operation, browserSessionId, ...(operation !== "acquire" ? { leaseId: lease.leaseId } : {}), ...(action ? { frameId: frame.frameId, request: action } : {}) };
     busy = true; pendingOperation = operation;
     // Invalidate in-flight reads. Page input/acquisition/release consume the
     // actionable frame; renewal preserves its original freshness deadline.
@@ -194,7 +207,7 @@ export function createBrowserController({ sessionId, nativeSessionId, request, o
     try {
       const sentAt = now();
       const result = await call("/control", body);
-      binding(result, browserSessionId);
+      binding(result, browserSessionId, body.identity);
       if (["acquire", "renew"].includes(operation)) {
         if (!id(result.leaseId) || !timestamp(result.expiresAt) || !timestamp(result.serverTime)) invalid();
         if (operation === "renew" && result.leaseId !== body.leaseId) invalid();
@@ -209,7 +222,7 @@ export function createBrowserController({ sessionId, nativeSessionId, request, o
           if (operation === "acquire") bestRelease(result);
           throw new Error("Control lease is no longer fresh. Take control again explicitly.");
         }
-        lease = { ...result, deadline }; scheduleRenew();
+        lease = { ...result, identity: body.identity, deadline }; scheduleRenew();
         message = "You have control. Click, type or scroll in the preview.";
       } else {
         if (result.accepted !== true) invalid();
@@ -236,6 +249,17 @@ export function createBrowserController({ sessionId, nativeSessionId, request, o
   }
   return {
     getState,
+    selectIdentity(name) {
+      if (!getState().canSwitchIdentity || name === identity || !identityName(name) || !identities.some(entry => entry.name === name)) return false;
+      reads.abort(); clearTimer(pollTimer); clearTimer(freshnessTimer); clearTimer(renewTimer);
+      polling = false;
+      revision++; identity = name; reads = new AbortController();
+      status = null; frame = null; frameDeadline = -Infinity; lease = null;
+      controlError = ""; failures = 0; message = visible ? connecting : paused;
+      emit();
+      if (visible && started) void poll();
+      return true;
+    },
     start() { if (!started && !disposed) { started = true; emit(); void poll(); } },
     setVisible(next) {
       if (disposed || next === visible) return;
@@ -271,8 +295,16 @@ export function mountBrowserPanel(root, options) {
     return el;
   }
   const panel = node("section", "", "browser-panel");
+  const identityLabel = node("label", "Browser identity");
+  const identitySelect = node("select"); identitySelect.setAttribute("aria-label", "Browser identity");
+  identityLabel.append(identitySelect);
+  const identityHint = node("p", "Named identities keep separate, temporary logins. Ask the agent to open one; release control before switching.", "field-note");
+  identitySelect.addEventListener("change", () => {
+    controller.selectIdentity(identitySelect.value);
+    identitySelect.value = controller.getState().identity;
+  });
   const notice = node("p"); notice.setAttribute("role", "status");
-  const hint = node("p", "Main conversation tab only. Preview is untrusted page content. Human control pauses structured browser actions across the delegated family; website effects are not undone by reverting chat.", "field-note");
+  const hint = node("p", "Selected identity in the main conversation only. Preview is untrusted page content. Human control pauses structured browser actions across the delegated family; website effects are not undone by reverting chat.", "field-note");
   const image = node("img", "", "browser-frame"); image.alt = "Live preview of the main conversation's browser tab"; image.hidden = true;
   image.draggable = false;
   const viewport = node("div", "", "browser-viewport");
@@ -418,11 +450,29 @@ export function mountBrowserPanel(root, options) {
   for (const action of ["back", "forward", "reload"]) button(actions, action[0].toUpperCase() + action.slice(1), () => void controller.input({ action }));
   for (const input of [text, key, url]) { input.autocomplete = "off"; input.spellcheck = false; }
   const advanced = node("details"); advanced.append(node("summary", "Reference and navigation controls"), hint, actions);
-  panel.append(notice, addressBar, viewport, age, previewOptions, directHint, resolutionFields, resolutionNote, advanced); root.replaceChildren(panel);
-  let shownFrame, shownRefs = "";
+  panel.append(identityLabel, identityHint, notice, addressBar, viewport, age, previewOptions, directHint, resolutionFields, resolutionNote, advanced); root.replaceChildren(panel);
+  let shownFrame, shownRefs = "", shownIdentity = "default", shownIdentities = "";
   let direct, wheelX = 0, wheelY = 0;
   const now = options.now || monotonicNow;
   const controller = createBrowserController({ visible: !doc.hidden, ...options, now, onChange(state) {
+    if (shownIdentity !== state.identity) {
+      shownIdentity = state.identity;
+      direct?.reset(); shownFrame = null; shownRefs = "";
+      image.removeAttribute("src"); image.hidden = true; refs.replaceChildren(); refs.value = "";
+      address.value = keyboard.value = text.value = key.value = url.value = "";
+      addressDraft = resolutionDraft = false; wheelX = wheelY = 0;
+      width.value = "1280"; height.value = "720"; preset.value = "1280x720";
+      direction.value = "down"; amount.value = "500"; dimensions.textContent = "";
+      viewport.style.aspectRatio = "";
+    }
+    const inventory = JSON.stringify(state.identities);
+    if (shownIdentities !== inventory) {
+      shownIdentities = inventory; identitySelect.replaceChildren();
+      for (const entry of state.identities) {
+        const option = node("option", entry.name); option.value = entry.name; identitySelect.append(option);
+      }
+    }
+    identitySelect.value = state.identity; identitySelect.disabled = !state.canSwitchIdentity;
     if (notice.textContent !== state.message) notice.textContent = state.message;
     acquire.disabled = !state.canAcquire; release.disabled = !state.canRelease;
     acquire.textContent = state.pendingOperation === "acquire" ? "Taking control…" : "Take control";

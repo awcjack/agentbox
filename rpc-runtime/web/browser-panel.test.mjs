@@ -180,7 +180,7 @@ test("acknowledged lease plus post-acquire frame, renew at 10s, release stops re
   const f = fixture(); await f.start();
   assert.equal(f.controller.getState().canAcquire, true);
   assert.equal(await f.controller.acquire(), true);
-  assert.deepEqual(f.mutations("acquire")[0].body, { operation: "acquire", browserSessionId: "browser-old" });
+  assert.deepEqual(f.mutations("acquire")[0].body, { identity: "default", operation: "acquire", browserSessionId: "browser-old" });
   assert.equal(f.controller.getState().canInput, false);
   await f.time.tick(1000); assert.equal(f.controller.getState().canInput, true);
   await f.time.tick(RENEW_INTERVAL - 1001); assert.equal(f.mutations("renew").length, 0);
@@ -208,7 +208,7 @@ test("single-flight inputs consume frame before await and are never retried", as
   const input = f.controller.input({ action: "fill", ref: "@e1", text: "draft" });
   assert.equal(await f.controller.input({ action: "reload" }), false);
   assert.equal(f.controller.getState().frame, null);
-  assert.deepEqual(f.mutations("input")[0].body, { operation: "input", browserSessionId: "browser-old", leaseId: "lease-old", frameId, request: { action: "fill", ref: "@e1", text: "draft" } });
+  assert.deepEqual(f.mutations("input")[0].body, { identity: "default", operation: "input", browserSessionId: "browser-old", leaseId: "lease-old", frameId, request: { action: "fill", ref: "@e1", text: "draft" } });
   pending.reject(new Error("Connection interrupted")); assert.equal(await input, false);
   await f.time.tick(20_000);
   assert.equal(f.mutations("input").length, 1);
@@ -341,7 +341,7 @@ test("dispose captures old identity, clears all timers, aborts reads and release
   const release = f.mutations("release"); assert.equal(release.length, 1);
   assert.equal(release[0].nativeSessionId, "native-old");
   assert.equal(release[0].path, "/v1/sessions/session%2Fold/browser/control");
-  assert.deepEqual(release[0].body, { operation: "release", browserSessionId: "browser-old", leaseId: "lease-old" });
+  assert.deepEqual(release[0].body, { identity: "default", operation: "release", browserSessionId: "browser-old", leaseId: "lease-old" });
   assert.equal(release[0].signal, undefined);
   await f.time.tick(60_000); assert.equal(f.mutations("renew").length, 0);
 });
@@ -749,3 +749,143 @@ for (const mode of ["normal", "expanded", "fullscreen"]) {
     assert.equal(f.time.size, 0);
   });
 }
+
+function identityFixture(handle) {
+  const modes = new Map();
+  return fixture({ handle(path, opts, time) {
+    const parsed = new URL(path, "https://rpc.test"), identity = opts.body?.identity || parsed.searchParams.get("identity") || "default";
+    const intercepted = handle?.(path, opts, time, identity);
+    if (intercepted !== undefined) return intercepted;
+    const ownBinding = { ...binding, identity, browserSessionId: `browser-${identity}` };
+    if (opts.body) {
+      const op = opts.body.operation;
+      if (op === "acquire") modes.set(identity, "human");
+      if (op === "release") modes.set(identity, "agent");
+      return { ...ownBinding, leaseId: `lease-${identity}`, serverTime: time.now(), expiresAt: time.now() + 30_000, accepted: true };
+    }
+    const control = { mode: modes.get(identity) || "agent" };
+    if (parsed.pathname.endsWith("/frame")) return { ...frame(time.now()), ...ownBinding, url: `https://${identity}.test/`, control };
+    return { ...ownBinding, identities: [{ name: "default", ready: true }, { name: "work", ready: true }], available: true, ready: true, ownership: "tab", capabilities: { liveView: true, takeover: true }, permissions: { view: true, control: true }, control };
+  } });
+}
+
+test("identity switching clears bindings and polls immediately despite an old hung read", async () => {
+  for (const operation of ["status", "frame"]) {
+    const pending = deferred(); let block = false;
+    const f = identityFixture((path, opts, _time, identity) => {
+      if (block && !opts.body && identity === "default" && path.endsWith(operation === "status" ? "/browser" : "/frame")) return pending.promise;
+    });
+    await f.start(); block = true; await f.time.tick(1000);
+    const oldSignal = f.calls.at(-1).signal;
+    assert.equal(f.controller.selectIdentity("unknown"), false);
+    assert.equal(f.controller.selectIdentity("Work"), false);
+    assert.equal(f.controller.selectIdentity("work"), true);
+    assert.equal(f.controller.getState().frame, null);
+    assert.equal(f.controller.getState().status, null);
+    assert.equal(f.controller.getState().held, false);
+    assert.equal(oldSignal.aborted, true);
+    await flush();
+    assert.equal(f.controller.getState().frame.identity, "work", "new identity does not wait for old read settlement");
+    pending.resolve(operation === "frame" ? { ...frame(), identity: "default" } : { ...binding, identity: "default" });
+    await flush();
+    assert.equal(f.controller.getState().frame.identity, "work");
+    assert.equal(f.controller.getState().frame.browserSessionId, "browser-work");
+    assert.equal(f.controller.getState().canInput, false);
+    assert.ok(f.calls.slice(-2).every(call => call.path.endsWith("?identity=work") && call.nativeSessionId === "native-old"));
+    await f.controller.acquire(); await f.time.tick(250);
+    assert.equal(await f.controller.input({ action: "click", ref: "@e1" }), true);
+    const input = f.mutations("input")[0].body;
+    assert.equal(input.identity, "work"); assert.equal(input.browserSessionId, "browser-work"); assert.equal(input.leaseId, "lease-work");
+    f.controller.dispose(); assert.equal(f.mutations("release")[0].body.identity, "work");
+  }
+});
+
+test("identity selector is locked during acquisition, takeover and pending release", async () => {
+  const pendingAcquire = deferred(), pendingRelease = deferred();
+  const f = identityFixture((_path, opts) => opts.body?.operation === "acquire" ? pendingAcquire.promise : opts.body?.operation === "release" ? pendingRelease.promise : undefined);
+  await f.start(); const acquire = f.controller.acquire();
+  assert.equal(f.controller.getState().canSwitchIdentity, false); assert.equal(f.controller.selectIdentity("work"), false);
+  pendingAcquire.resolve({ ...binding, identity: "default", browserSessionId: "browser-default", leaseId: "lease-default", serverTime: f.time.now(), expiresAt: f.time.now() + 30000 });
+  assert.equal(await acquire, true);
+  assert.equal(f.controller.selectIdentity("work"), false);
+  const release = f.controller.release();
+  assert.equal(f.controller.selectIdentity("work"), false);
+  pendingRelease.resolve({ ...binding, identity: "default", browserSessionId: "browser-default", accepted: true });
+  assert.equal(await release, true); assert.equal(f.controller.selectIdentity("work"), true);
+  await flush();
+  assert.equal(f.controller.getState().held, false); f.controller.dispose();
+});
+
+for (const operation of ["status", "frame", "acquire", "renew", "release", "input"]) test(`frontend rejects cross-identity ${operation} results`, async () => {
+  let wrong = false;
+  const f = identityFixture((path, opts, time, identity) => {
+    const op = opts.body?.operation || (path.includes("/frame") ? "frame" : "status");
+    if (wrong && op === operation) return { ...frame(time.now()), identity: "other", browserSessionId: `browser-${identity}`, available: true, ready: true, leaseId: `lease-${identity}`, expiresAt: time.now() + 30000, accepted: true };
+  });
+  await f.start(); f.controller.selectIdentity("work"); await flush();
+  if (!["status", "frame", "acquire"].includes(operation)) { await f.controller.acquire(); await f.time.tick(250); }
+  wrong = true;
+  if (["status", "frame"].includes(operation)) { await f.time.tick(1000); assert.equal(f.controller.getState().disposed, true); }
+  else if (operation === "renew") { await f.time.tick(RENEW_INTERVAL); assert.equal(f.controller.getState().held, false); }
+  else assert.equal(await (operation === "input" ? f.controller.input({ action: "reload" }) : f.controller[operation]()), false);
+  assert.equal(f.controller.getState().canInput, false); f.controller.dispose();
+});
+
+test("mounted identity selector clears pixels, references, URL and drafts; selection is pane-local", async () => {
+  const doc = { createElement: tag => new FakeElement(tag, doc) }, root = new FakeElement("div", doc);
+  const pending = deferred(); let block = false;
+  const f = identityFixture((path, opts, _time, identity) => block && identity === "work" && !opts.body && path.includes("/frame") ? pending.promise : undefined);
+  const mounted = mountBrowserPanel(root, { sessionId: "session/old", nativeSessionId: "native-old", request: f.request, ...f.time }); await flush();
+  const all = el => [el, ...el.children.flatMap(all)], nodes = all(root);
+  const selector = nodes.find(n => n.attributes["aria-label"] === "Browser identity");
+  const image = nodes.find(n => n.tag === "img"), refs = nodes.find(n => n.attributes["aria-label"] === "Accessibility reference");
+  assert.deepEqual(selector.children.map(n => n.value), ["default", "work"]);
+  const button = name => nodes.find(n => n.tag === "button" && n.textContent === name);
+  button("Take control").listeners.click(); await flush(); await f.time.tick(250);
+  assert.equal(selector.disabled, true); selector.value = "work"; selector.listeners.change(); assert.equal(selector.value, "default");
+  for (const n of nodes.filter(n => ["input", "textarea"].includes(n.tag))) n.value = "private old draft";
+  button("Release control").listeners.click(); await flush();
+  block = true; selector.value = "work"; selector.listeners.change(); await flush();
+  assert.equal(image.hidden, true); assert.equal(image.src, ""); assert.equal(refs.value, "");
+  assert.ok(nodes.filter(n => ["input", "textarea"].includes(n.tag)).every(n => n.value !== "private old draft"));
+  assert.equal(nodes.find(n => n.attributes["aria-label"] === "Browser URL").value, "");
+  assert.equal(f.mutations("release")[0].body.identity, "default");
+  pending.resolve({ ...frame(f.time.now()), identity: "work", browserSessionId: "browser-work", url: "https://work.test/" }); await flush();
+  assert.equal(image.hidden, false); assert.equal(selector.value, "work");
+  assert.equal(f.mutations("acquire").length, 1, "switch does not reuse or acquire a lease");
+  const otherRoot = new FakeElement("div", doc);
+  const other = mountBrowserPanel(otherRoot, { sessionId: "session/old", nativeSessionId: "native-old", request: f.request, ...f.time }); await flush();
+  assert.equal(all(otherRoot).find(n => n.attributes["aria-label"] === "Browser identity").value, "default");
+  other.dispose(); mounted.dispose(); assert.equal(f.time.size, 0);
+});
+
+test("old poll finalizers cannot disturb a new identity's pending poll", async () => {
+  const old = deferred(), current = deferred(); let block = false;
+  const f = identityFixture((path, opts, _time, identity) => {
+    if (block && !opts.body && path.includes("/frame")) return identity === "default" ? old.promise : current.promise;
+  });
+  await f.start(); block = true; await f.time.tick(1000);
+  f.controller.selectIdentity("work"); await flush();
+  const calls = f.calls.length;
+  old.reject(new Error("old identity went offline")); await flush(); await f.time.tick(10000);
+  assert.equal(f.calls.length, calls, "old finalizer must not start overlapping new reads");
+  assert.equal(f.controller.getState().disposed, false);
+  assert.equal(f.controller.getState().frame, null);
+  current.resolve({ ...frame(f.time.now()), identity: "work", browserSessionId: "browser-work" }); await flush();
+  assert.equal(f.controller.getState().frame.identity, "work");
+  f.controller.dispose(); assert.equal(f.time.size, 0);
+});
+
+test("late named acquisition after disposal releases only its captured identity and native binding", async () => {
+  const pending = deferred();
+  const f = identityFixture((_path, opts) => opts.body?.operation === "acquire" ? pending.promise : undefined);
+  await f.start(); f.controller.selectIdentity("work"); await flush();
+  const acquiring = f.controller.acquire(); f.controller.dispose();
+  const count = f.changes.length;
+  pending.resolve({ ...binding, identity: "work", browserSessionId: "browser-work", leaseId: "late-work", serverTime: f.time.now(), expiresAt: f.time.now() + 30000 });
+  assert.equal(await acquiring, false); assert.equal(f.changes.length, count);
+  const release = f.mutations("release"); assert.equal(release.length, 1);
+  assert.equal(release[0].nativeSessionId, "native-old");
+  assert.deepEqual(release[0].body, { identity: "work", operation: "release", browserSessionId: "browser-work", leaseId: "late-work" });
+  assert.equal(f.time.size, 0);
+});
