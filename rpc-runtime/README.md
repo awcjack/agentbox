@@ -549,8 +549,15 @@ This viewer does not add child sessions to the supervisor's writable session lis
 ### Managed browser preview and control
 
 With a browser-enabled image/configuration, the **Browser** pane previews the
-selected live conversation's main tab. It uses the existing HTTP listener and a
-private inherited fd to Pi, not public CDP or WebSockets. Preview never starts a
+selected live conversation's browser identity. The **Browser identity** selector
+lists temporary identities opened by the main agent (not delegated agents), with
+independent cookies/storage for multiple accounts on the same domain. The agent
+creates one with `browser {action:"open",identity:"work",url:"https://example.com"}`;
+use that identity on subsequent calls. Omitted or empty identity means `default`.
+Release control before switching; switching clears frames, references and drafts.
+Identities are not saved login profiles or RPC project profiles.
+
+It uses the existing HTTP listener and a private inherited fd to Pi, not public CDP or WebSockets. Preview never starts a
 browser. Routes require `X-Pi-Session-Id`, the current running/unlocked session,
 and profile `get_state` permission:
 
@@ -558,6 +565,14 @@ and profile `get_state` permission:
 - `GET /v1/sessions/:id/browser/frame` — bounded JPEG/ref frame; same scopes.
 - `POST /v1/sessions/:id/browser/control` — acquire/renew/release/fresh-frame input;
   additionally `sessions:write` + `browser:control`, profile `prompt`, and Origin.
+
+Both GET routes accept optional `?identity=work`; control POSTs accept optional
+`identity:"work"` at the top level alongside `operation` (never inside `request`).
+Names match `[a-z][a-z0-9_-]{0,31}`; missing or empty means `default`
+(`?identity=` or `identity:""`). These routes never create identities, and replies
+always use the canonical name `default` rather than an empty string. Replies
+include `identity`; status also returns `identities:[{name,ready}]` (at most eight, including default). Browser incarnation,
+frame and lease bindings must match that identity as well as the native session.
 
 With control held, click the preview and type or paste directly, including editing
 keys and Cmd/Ctrl+A. Coordinate clicks use `{action:"pointer",x,y}` within the

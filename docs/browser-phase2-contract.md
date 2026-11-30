@@ -124,6 +124,39 @@ Release/input result `{version:1,nativeSessionId,browserSessionId,accepted:true}
 Public status/frame never include lease IDs or principal. Live capability metadata
 is true only when the private RPC bridge is enabled; old Phase 1 results stay valid.
 
+## Named identity extension to version 1
+
+The optional browser-tool `identity` selects an ephemeral independent browser;
+omission or an empty string always means `default`. Only tool `open` creates names
+(at most eight per agent, including default); names match `[a-z][a-z0-9_-]{0,31}`
+and never map to caller-selected paths or persistent login state. Named browsers remain isolated
+from default/delegated logins even when default delegation uses shared tabs.
+
+Both GET routes accept one optional `identity` query parameter. Control POSTs
+accept optional top-level `identity`, outside `request`; all private-channel
+operations carry it in `payload`. Empty inputs (`?identity=` or `identity:""`)
+normalize to `default`; results and inventory names stay canonical and nonempty.
+Unknown or invalid names fail with `invalid_browser_request`, without launching
+or allocating a browser. All replies
+include `identity`; status additionally includes `identities:[{name,ready}]`.
+The supervisor validates identity and browser-incarnation agreement and projects
+only the bounded inventory. Legacy default replies without identity/inventory
+normalize to `default`; they cannot satisfy named-identity requests.
+
+Frames, references, viewport and browser incarnation are independent per identity.
+Leases retain principal/native/browser binding, and all identities share the
+same family control lock, lease, generation and interrupted-operation journal.
+Takeover on one identity pauses structured agent browser work on all of them.
+Cleanup consults each registry entry's ownership (shared tab versus isolated
+browser), including killed delegated agents' named browsers.
+
+The pane's selector is local presentation state, not an implicit model tool
+target. It is disabled during lease ownership or a control request. Selection
+clears pixels, refs, URL/input drafts and bindings, aborts old reads and ignores
+late replies; fresh status/frame requests bind to the new identity. It never
+creates identities or restores cookies. See the [browser guide](browser.md#named-browser-identities-multiple-accounts)
+and [focused verification](browser-identities-verification.md).
+
 ## Extension arbitration
 
 Private-root `control.lock` held around each actual structured agent operation and

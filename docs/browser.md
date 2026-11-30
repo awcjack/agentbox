@@ -172,9 +172,10 @@ executed checks and the outstanding native/API acceptance work.
 ## Session ownership and limits
 
 - Separate top-level Pi conversations have isolated browser state. In `tabs`
-  mode, a parent and its delegated agents cooperate in one browser, each owning
-  a tab. **Cookies and login state are shared within that conversation family**;
-  tabs are not a security boundary between agents.
+  mode, a parent and its delegated agents cooperate in the **default** browser,
+  each owning a tab. **Default-browser cookies and login state are shared within
+  that conversation family**; tabs are not a security boundary between agents.
+  Named identities use independent browsers, even in `tabs` mode.
 - `isolated` gives delegated agents separate browsers. A nonempty
   `allowedDomains` list **forces isolated operation**, even if `delegation` is
   `tabs`: upstream CDP attachment cannot enforce the domain allowlist. Do not
@@ -193,7 +194,7 @@ executed checks and the outstanding native/API acceptance work.
   screenshot; it tests layout without changing user agent or device pixel ratio.
   After legacy page-changing actions such as `press` or navigation, take a new
   screenshot. On `browser_frame_stale`, inspect again instead of replaying input.
-- There is no persisted authentication/profile API, credential vault API, raw
+- There is no persistent authentication/profile API, credential vault API, raw
   JavaScript/evaluation API, upload API or download API. No login-state export or
   restore is provided. In-memory cookies may exist during the browser lifetime;
   that is not persistent login support.
@@ -223,6 +224,49 @@ can submit a form or perform a destructive website action; the integration does
 not reliably infer business consequences from a button label. Configure policy
 and task permissions accordingly. Generic shell access is not constrained by the
 structured browser tool's action list; browser policy is not an OS security boundary.
+
+## Named browser identities (multiple accounts)
+
+Use the optional `identity` on **every** browser tool call to keep multiple
+accounts on the same domain logged in simultaneously within one Pi conversation:
+
+```json
+{"action":"open","identity":"personal","url":"https://example.com/login"}
+{"action":"open","identity":"work","url":"https://example.com/login"}
+{"action":"snapshot","identity":"work"}
+{"action":"screenshot","identity":"personal"}
+{"action":"status"}
+```
+
+`open` creates a missing identity; other actions require an existing name.
+Omitting `identity` or passing `identity: ""` always targets `default`, **not**
+the last identity used or selected in the UI. Results use the canonical name
+`default`; an empty input never creates another identity. This also applies to
+`sequence` and `run`; nested policy checks include the selected identity.
+Names match `[a-z][a-z0-9_-]{0,31}`; at most eight names (including `default`) exist per agent process. Reuse an existing name
+when the limit is reached. Names are labels, never paths, usernames or credentials.
+
+Each named identity has independent cookies, localStorage and browser state, with
+its own browser incarnation, snapshots, viewport and screenshot/frame bindings.
+A name is local to that agent: a delegated agent's `work` does **not** inherit the
+parent's `work` login. Default delegation behavior and domain containment are
+unchanged. All identities still share the family operation lock, interrupted-work
+quarantine and human takeover pause. Identity isolation separates website login
+state, not agent permissions, filesystem access, network/IP identity or trust.
+
+In the RPC **Browser** pane, **Browser identity** selects an identity already
+opened by the main agent. Selection is pane-local and does not retarget the model's
+browser calls. Switching clears displayed pixels, references, addresses and input
+drafts, and obtains fresh bindings; release human control before switching.
+Preview never creates an identity, starts a browser or restores a login.
+
+`{"action":"close","identity":"work"}` resets that identity without closing the
+others. Its name remains available for reuse, but reopening starts with fresh
+login state. Explicit recovery of interrupted family work can also reclaim the
+interrupted identity's daemon. Idle timeout, session replacement/shutdown and
+process restart can discard logins. Nothing is saved/exported/restored; these are
+**temporary identities, not persistent browser profiles**. RPC project profiles
+(`piRpcApi.profiles`) remain unrelated.
 
 ## Runtime security prerequisites
 
@@ -313,8 +357,8 @@ namespace probe is not a substitute for the complete smoke and RPC UI acceptance
 ## Versioned result contract
 
 The tool returns `result.details.browser` with `version: 1`, native/owner/browser
-session identifiers, `ownership` (`tab` or `browser`), `delegated`, `status`, an
-optional `targetId`, workflow `taskId`/`parentTaskId`, and capabilities.
+session identifiers, `identity`, `identities: [{name,ready}]`, `ownership` (`tab`
+or `browser`), `delegated`, `status`, an optional `targetId`, workflow `taskId`/`parentTaskId`, and capabilities.
 `liveView`/`takeover` are true only in the top-level RPC process with a live private
 bridge; CLI and delegated processes advertise false. `screenshots: "inline"` and
 `persistentLogin: false` remain unchanged. `visualInput: true` and `viewport: true`
@@ -351,7 +395,9 @@ endpoints or credentials. Public result identifiers do not authorize access.
 Select a running conversation and open **Browser**. The agent must first open a
 page; preview never launches or restores a browser. The pane polls bounded JPEG
 frames at approximately 1 fps while viewing and up to 4 fps during takeover. It shows
-only the main conversation's tab, not delegated tabs.
+the selected identity in the main conversation, not delegated agents' tabs.
+The **Browser identity** selector lists names opened by that agent; see
+[named browser identities](#named-browser-identities-multiple-accounts).
 The URL bar shows its acknowledged HTTP(S) address (without embedded username or
 password), including updates after page navigation. With control held, enter a
 URL and press Enter or **Go**, or use Back, Forward and Reload. An unsent address
@@ -456,7 +502,8 @@ node --experimental-strip-types tests/pi-browser-smoke.ts \
 ```
 
 It uses a temporary local fixture server to check form interaction, screenshots,
-console output, shared-tab cookies, separate-conversation state, an actual
+console output, shared-tab cookies, same-domain named-identity cookie/localStorage
+isolation and independent close/reopen, separate-conversation state, an actual
 navigation allowlist rejection, and Phase 2 preview/ref-based takeover against
 the native daemon. HTTP/fd authorization and UI lifecycle have separate tests. It does **not** disable Chromium sandboxing.
 
@@ -476,5 +523,6 @@ existing generic RPC image/details renderer. They do not launch Chromium, test
 live browser isolation, or establish sandbox support on a deployed host.
 
 These are local Agentbox checks, not checks of the pinned input in `nix-config`.
-See [the verification report](browser-verification.md) for actual executed
-checks and environmental blockers. No host activation or deployment is implied.
+See [the verification report](browser-verification.md) and
+[named-identity verification](browser-identities-verification.md) for actual
+executed checks and environmental blockers. No host activation or deployment is implied.

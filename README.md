@@ -877,6 +877,10 @@ Enable `services.agentbox.settings.browser.enable` for the direct managed Pi
 `browser` tool, independently of the desktop/noVNC. Delegated agents can share
 cooperative tabs and cookies within a conversation, or use isolated browsers;
 separate conversations are isolated. A domain allowlist forces isolated mode.
+Use named temporary [browser identities](docs/browser.md#named-browser-identities-multiple-accounts)
+(e.g. `identity: "work"` and `identity: "personal"` on browser tool calls) for
+independent same-domain accounts within one conversation. The RPC Browser pane
+selects among identities opened by the agent. Login state is not persisted.
 Screenshots render inline in chat. The RPC **Browser** pane adds bounded main-tab
 preview and explicit, expiring human takeover; it never starts an unopened browser.
 Viewing requires `browser:read`; takeover also requires `browser:control`, alongside
