@@ -6,7 +6,7 @@ import assert from "node:assert/strict"
 import { createServer } from "node:http"
 import { once } from "node:events"
 import { randomUUID } from "node:crypto"
-import { BrowserSession } from "../extensions/pi-browser.ts"
+import { BrowserIdentities, BrowserSession } from "../extensions/pi-browser.ts"
 import type { BrowserConfig } from "../extensions/pi-browser.ts"
 import { snapshotRef, runFixtureBrowser } from "./browser-smoke-helpers.ts"
 import { DECISIONS_DEFAULTS } from "../extensions/browser-decisions.ts"
@@ -16,17 +16,20 @@ assert(executable?.startsWith("/") && chromium?.startsWith("/"), "Supply absolut
 let disallowedRequests = 0
 const html = `<!doctype html><meta charset="utf-8"><title>Agentbox browser fixture</title>
 <style>#name{position:absolute;left:80px;top:100px;width:220px;height:32px}#save{position:absolute;left:340px;top:100px;width:80px;height:32px}</style>
-<label>Name<input id="name"></label><button id="save">Save</button><p id="result">initial</p><p id="cookie"></p>
+<label>Name<input id="name"></label><button id="save">Save</button><p id="result">initial</p><p id="cookie"></p><p id="storage"></p>
 <p id="viewport"></p><p id="scroll-state"></p><div style="margin-top:300px;width:2200px;height:2200px;background:linear-gradient(#eee,#cdd)">Scrollable fixture</div>
 <script>
 document.querySelector('#cookie').textContent=document.cookie;
-document.querySelector('#save').onclick=()=>{document.querySelector('#result').textContent='saved '+document.querySelector('#name').value;document.cookie='fixture=shared; path=/';};
+document.querySelector('#storage').textContent='storage '+(localStorage.getItem('fixtureAccount')??'none');
+document.querySelector('#save').onclick=()=>{document.querySelector('#result').textContent='saved '+document.querySelector('#name').value;document.cookie='fixture=shared; path=/';localStorage.setItem('fixtureAccount',document.querySelector('#name').value);};
 console.log('fixture console message');
 const report=()=>{document.querySelector('#viewport').textContent='viewport '+innerWidth+'x'+innerHeight;document.querySelector('#scroll-state').textContent='scroll '+Math.round(scrollX)+' '+Math.round(scrollY)};
 addEventListener('resize',report);addEventListener('scroll',report);report();
 </script>`
 const server = createServer((req, res) => {
   if (req.headers.host?.startsWith("localhost:")) disallowedRequests++
+  const identity = req.url?.match(/^\/identity\/(work|personal)$/)?.[1]
+  if (identity) res.setHeader("Set-Cookie", `fixture_identity=${identity}; Path=/; SameSite=Lax`)
   res.writeHead(200, { "Content-Type": "text/html", "Cache-Control": "no-store" })
   res.end(html)
 })
@@ -165,6 +168,43 @@ try {
   assert.equal(sequence.details.sequence.reason, "done")
   assert.equal(sequence.details.sequence.completed, 2)
   assert.match(text(sequence), /saved Sequence/)
+  stage("named identities: simultaneous same-domain cookies and localStorage")
+  parent.liveControl = true
+  const identities = new BrowserIdentities(parent)
+  const work = identities.select("work", true), personal = identities.select("personal", true)
+  sessions.push(work, personal)
+  for (const identity of [work, personal]) {
+    await identity.execute({ action: "open", url: `${url}identity/${identity.identity}` })
+    assert.equal(identity.shared, false)
+    const initial = text(await identity.execute({ action: "get", property: "text" }))
+    assert(initial.includes(`fixture_identity=${identity.identity}`))
+    assert(!initial.includes("fixture=shared"), "new identity must not inherit the default login cookie")
+    assert(initial.includes("storage none"), "new identity must not inherit default localStorage")
+    const form = await identity.execute({ action: "snapshot" })
+    await identity.execute({ action: "fill", ref: snapshotRef(form, "textbox", "Name"), text: identity.identity })
+    const filled = await identity.execute({ action: "snapshot" })
+    await identity.execute({ action: "click", ref: snapshotRef(filled, "button", "Save") })
+  }
+  for (const identity of [work, personal, work]) {
+    await identity.execute({ action: "open", url })
+    const account = text(await identity.execute({ action: "get", property: "text" }))
+    assert(account.includes(`fixture_identity=${identity.identity}`))
+    assert(account.includes(`storage ${identity.identity}`))
+    const status = await identities.control("status", { identity: identity.identity }, principal, AbortSignal.timeout(10000))
+    assert.equal(status.identity, identity.identity); assert.equal(status.browserSessionId, identity.session)
+    const preview = await identities.control("frame", { identity: identity.identity }, principal, AbortSignal.timeout(10000))
+    assert.equal(preview.identity, identity.identity); assert.equal(preview.mimeType, "image/jpeg")
+  }
+  await parent.execute({ action: "open", url })
+  assert(!text(await parent.execute({ action: "get", property: "text" })).includes("fixture_identity="))
+  stage("named identities: close resets only one identity")
+  await work.execute({ action: "close" })
+  await work.execute({ action: "open", url })
+  const reset = text(await work.execute({ action: "get", property: "text" }))
+  assert(!reset.includes("fixture_identity=")); assert(reset.includes("storage none"))
+  assert(text(await personal.execute({ action: "get", property: "text" })).includes("storage personal"))
+  await work.shutdown(); await personal.shutdown()
+  await parent.disconnectControl()
   stage("bounded Decisions: real snapshots and actions with an offline chooser (no OpenAI request)")
   const decisions = await make({ decisions: { ...DECISIONS_DEFAULTS, enable: true } })
   await decisions.execute({ action: "open", url })
@@ -203,4 +243,4 @@ try {
   await new Promise<void>(resolve => server.close(() => resolve()))
   assert(!cleanupFailed, "Browser cleanup must succeed")
 }
-console.log("Real browser form/screenshot/console, agent visual input/resolution, shared-tab login, human preview/takeover, conversation isolation, and allowlist smoke passed")
+console.log("Real browser form/screenshot/console, agent visual input/resolution, shared-tab login, named identity cookie/storage isolation, human preview/takeover, conversation isolation, and allowlist smoke passed")

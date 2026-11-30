@@ -10,7 +10,7 @@ import { once } from "node:events"
 import { Duplex } from "node:stream"
 import { setTimeout as delay } from "node:timers/promises"
 import { BROWSER_OPERATION_TIMEOUT_MS, BROWSER_REQUEST_TIMEOUT_MS, createBrowserClient } from "../extensions/browser-channel.mjs"
-import { BrowserSession, browserArgs, humanBrowserCommands, parseBrowserConfig, createPiBrowserExtension, runBrowser, withBrowserLock } from "../extensions/pi-browser.ts"
+import { BrowserIdentities, BrowserSession, browserArgs, humanBrowserCommands, parseBrowserConfig, createPiBrowserExtension, runBrowser, withBrowserLock } from "../extensions/pi-browser.ts"
 import type { BrowserConfig, BrowserRunner, RunOptions, BrowserLock } from "../extensions/pi-browser.ts"
 import { snapshotRef, runFixtureBrowser } from "./browser-smoke-helpers.ts"
 import { DECISIONS_DEFAULTS } from "../extensions/browser-decisions.ts"
@@ -1770,4 +1770,252 @@ test("sequence validates the entire bounded list before observing or applying it
   assert.equal(h.fake.calls.length, 0)
   sequenceOutcome(await h.sequence(Array(16).fill({ action: "scroll", direction: "down", amount: 32 })), 16, "done")
   assert.equal(h.fake.calls.filter(c => c.command[0] === "scroll").length, 16)
+})
+
+test("named identities isolate same-domain account state without changing default shared tabs", async t => {
+  const fake = fakeBrowser(), accounts = new Map<string, string>()
+  fake.hook = async c => {
+    if (c.command[0] === "fill") accounts.set(c.session, c.command[3])
+    if (c.command[0] === "get" && c.command[1] === "text") return ok({ text: accounts.get(c.session) ?? "logged out" })
+  }
+  const h = harness(fake, async () => ({ browser: config({ delegation: "tabs" }) }))
+  t.after(() => h.stop())
+  await h.start(nativeOne)
+  const initial = await h.execute({ action: "status" })
+  assert.deepEqual(initial.details.browser.identities, [{ name: "default", ready: false }])
+  assert.equal(fake.calls.length, 0)
+  const ids = new Set<string>()
+  for (const identity of ["default", "personal", "work"]) {
+    const opened = await h.execute({ action: "open", identity, url: "https://example.test/login" })
+    const browser = opened.details.browser
+    assert.equal(browser.identity, identity)
+    assert.equal(browser.ownership, identity === "default" ? "tab" : "browser")
+    assert.equal(browser.capabilities.persistentLogin, false)
+    ids.add(browser.browserSessionId)
+    assert.match((await h.execute({ action: "get", identity, property: "text" })).content[0].text, /logged out/)
+    await h.execute({ action: "snapshot", identity })
+    await h.execute({ action: "fill", identity, ref: "@e2", text: identity })
+  }
+  assert.equal(ids.size, 3)
+  for (const identity of ["personal", "default", "work", "personal"]) {
+    assert.match((await h.execute({ action: "get", identity, property: "text" })).content[0].text, new RegExp(`"text":"${identity}"`))
+  }
+  const status = await h.execute({ action: "status" })
+  assert.deepEqual(JSON.parse(status.content[0].text).identities, ["default", "personal", "work"].map(name => ({ name, ready: true })))
+  for (const identity of ["personal", "work"]) {
+    const id = (await h.execute({ action: "status", identity })).details.browser.browserSessionId
+    assert(fake.calls.filter(c => c.session === id).every(c => !c.args.includes("--cdp")))
+  }
+  await h.stop()
+  assert.equal(fake.live.size, 0)
+  assert.equal(fake.targets.size, 0)
+})
+
+test("empty identity aliases default without allocating a name or following the last named identity", async t => {
+  const h = harness()
+  t.after(() => h.stop())
+  await h.start(nativeOne)
+  const initial = (await h.execute({ action: "status" })).details.browser
+  const empty = (await h.execute({ action: "status", identity: "" })).details.browser
+  assert.equal(empty.identity, "default")
+  assert.equal(empty.browserSessionId, initial.browserSessionId)
+  assert.deepEqual(empty.identities, [{ name: "default", ready: false }])
+  assert.equal(h.fake.calls.length, 0)
+  const opened = await h.execute({ action: "open", identity: "", url: "https://example.test" })
+  assert.equal(opened.details.browser.browserSessionId, initial.browserSessionId)
+  const work = await h.execute({ action: "open", identity: "work", url: "https://example.test" })
+  for (const identity of ["", "default", undefined]) {
+    const status = (await h.execute({ action: "status", ...(identity === undefined ? {} : { identity }) })).details.browser
+    assert.equal(status.identity, "default")
+    assert.equal(status.browserSessionId, initial.browserSessionId)
+    assert.deepEqual(status.identities.map((i: any) => i.name), ["default", "work"])
+  }
+  const screenshot = await h.execute({ action: "screenshot", identity: "" })
+  await h.execute({ action: "pointer", identity: "default", frameId: screenshot.details.frame.frameId, x: 1, y: 1 })
+  await h.execute({ action: "close", identity: "" })
+  assert(!h.fake.live.has(initial.browserSessionId))
+  assert(h.fake.live.has(work.details.browser.browserSessionId))
+})
+
+test("identity names and allocation are bounded; reads never create identities or accept paths/flags", async t => {
+  const h = harness()
+  t.after(() => h.stop())
+  await h.start(nativeOne)
+  for (const identity of [null, " ", "\t", "Work", "../work", "--profile", "a/b", "a b", "a".repeat(33), 42]) {
+    await assert.rejects(h.execute({ action: "open", identity, url: "https://example.test" }), { code: "invalid_browser_request" })
+  }
+  for (const action of ["status", "snapshot", "close", "sequence", "run"]) {
+    await assert.rejects(h.execute({ action, identity: "unknown" }), { code: "invalid_browser_request" })
+  }
+  await assert.rejects(h.execute({ action: "open", identity: "bad", url: "file:///etc/passwd" }))
+  await assert.rejects(h.execute({ action: "open", identity: "bad", url: "https://example.test", profile: "/tmp/profile" }))
+  assert.equal(h.fake.calls.length, 0)
+  assert.equal((await h.execute({ action: "status" })).details.browser.identities.length, 1)
+  for (let n = 1; n < 8; n++) await h.execute({ action: "open", identity: `account-${n}`, url: "https://example.test" })
+  const calls = h.fake.calls.length
+  await assert.rejects(h.execute({ action: "open", identity: "overflow", url: "https://example.test" }), /At most 8/)
+  assert.equal(h.fake.calls.length, calls)
+  assert.equal((await h.execute({ action: "status" })).details.browser.identities.length, 8)
+  await h.execute({ action: "open", identity: "account-1", url: "https://example.test" })
+})
+
+test("identity close invalidates only its own frame/browser binding and keeps other identities alive", async t => {
+  const h = harness()
+  t.after(() => h.stop())
+  await h.start(nativeOne)
+  const a = (await h.execute({ action: "open", identity: "work", url: "https://example.test" })).details.browser.browserSessionId
+  const b = (await h.execute({ action: "open", identity: "personal", url: "https://example.test" })).details.browser.browserSessionId
+  const frameA = (await h.execute({ action: "screenshot", identity: "work" })).details.frame.frameId
+  const frameB = (await h.execute({ action: "screenshot", identity: "personal" })).details.frame.frameId
+  const before = h.fake.calls.length
+  await assert.rejects(h.execute({ action: "pointer", identity: "personal", frameId: frameA, x: 1, y: 1 }), { code: "browser_frame_stale" })
+  assert.equal(h.fake.calls.length, before)
+  await h.execute({ action: "close", identity: "work" })
+  assert(!h.fake.live.has(a)); assert(h.fake.live.has(b))
+  await h.execute({ action: "pointer", identity: "personal", frameId: frameB, x: 1, y: 1 })
+  const reopened = await h.execute({ action: "open", identity: "work", url: "https://example.test" })
+  assert.notEqual(reopened.details.browser.browserSessionId, a)
+  await assert.rejects(h.execute({ action: "pointer", identity: "work", frameId: frameA, x: 1, y: 1 }), { code: "browser_frame_stale" })
+})
+
+test("identity RPC routes privately; cross-identity leases/frames fail and takeover blocks every identity", async t => {
+  const { session: primary, fake } = await setup(t, { delegation: "tabs" })
+  primary.liveControl = true
+  const browsers = new BrowserIdentities(primary)
+  t.after(() => browsers.shutdown())
+  const work = browsers.select("work", true), personal = browsers.select("personal", true)
+  const rpc = (identity: string, operation: string, payload = {}) => browsers.control(operation, { identity, ...payload }, principal, AbortSignal.timeout(5000))
+  await Promise.all([primary.execute({ action: "snapshot" }), work.execute({ action: "open", url: "https://example.test" }), personal.execute({ action: "open", url: "https://example.test" })])
+  const child = await setup(t, { delegation: "tabs" }, fake, "delegated", primary.root)
+  const status = await rpc("work", "status")
+  assert.equal(status.identity, "work"); assert.equal(status.browserSessionId, work.session)
+  assert.deepEqual(status.identities.map((i: any) => i.name), ["default", "work", "personal"])
+  await assert.rejects(rpc("not-opened", "status"), { code: "invalid_browser_request" })
+  await assert.rejects(rpc("work", "acquire", { browserSessionId: personal.session }), { code: "browser_session_changed" })
+  const lease = await rpc("work", "acquire", { browserSessionId: work.session })
+  const frame = await rpc("work", "frame")
+  assert.equal(frame.identity, "work")
+  for (const agent of [primary, work, personal, child.session]) await assert.rejects(agent.execute({ action: "snapshot" }), { code: "browser_control_held" })
+  for (const operation of ["release", "renew"]) {
+    await assert.rejects(rpc("personal", operation, binding(work, lease)), { code: "browser_session_changed" })
+    await assert.rejects(rpc("personal", operation, binding(personal, lease)), { code: "browser_lease_invalid" })
+  }
+  await assert.rejects(rpc("personal", "input", input(personal, lease, frame)), { code: "browser_lease_invalid" })
+  await rpc("work", "release", binding(work, lease))
+  const personalLease = await rpc("personal", "acquire", { browserSessionId: personal.session })
+  await assert.rejects(rpc("personal", "input", input(personal, personalLease, frame)), { code: "browser_frame_stale" })
+  await rpc("personal", "release", binding(personal, personalLease))
+  // Interrupted page work quarantines the family; inventory must still be a
+  // self-consistent status response, including selected identity readiness.
+  await fs.writeFile(join(primary.root, "operation.json"), JSON.stringify({ version: 1, session: work.session }), { mode: 0o600 })
+  const interrupted = await rpc("personal", "status")
+  assert.equal(interrupted.ready, false)
+  assert.equal(interrupted.identities.find((i: any) => i.name === "personal").ready, false)
+  await personal.execute({ action: "close" })
+  await browsers.shutdown()
+  assert.equal(fake.live.size, 0)
+})
+
+test("delegated named identities never attach to parent logins and killed-task cleanup reclaims mixed ownership", async t => {
+  const { session: parent, fake } = await setup(t, { delegation: "tabs" })
+  const { session: child } = await setup(t, { delegation: "tabs" }, fake, "child-identities", parent.root)
+  child.taskId = "task-identities"
+  const browsers = new BrowserIdentities(child)
+  const work = browsers.select("work", true)
+  await parent.execute({ action: "snapshot" })
+  await child.execute({ action: "snapshot" })
+  await work.execute({ action: "open", url: "https://example.test" })
+  assert.equal(work.delegated, true); assert.equal(work.shared, false)
+  assert.equal(work.taskId, "task-identities")
+  assert(fake.calls.filter(c => c.session === work.session).every(c => !c.args.includes("--cdp")))
+  await parent.cleanupChild("task-identities") // Models forced exit without child shutdown.
+  assert(!fake.live.has(child.session)); assert(!fake.live.has(work.session))
+  assert(fake.live.has(parent.session)); assert.equal(fake.targets.size, 1)
+  await browsers.shutdown()
+  await parent.execute({ action: "snapshot" })
+})
+
+test("named sequence/Decisions authorize the exact identity and never dispatch to default", async t => {
+  let choices = 0
+  const h = harness(fakeBrowser(), async () => ({ browser: config({ decisions: decisionsConfig }) }), { OPENAI_API_KEY: "synthetic-key" }, undefined,
+    (async () => new Response(JSON.stringify({ answers: [{ type: "choice", name: "next_action", choice: choices++ ? "done" : "click_2", confidence: 1 }] }))) as typeof fetch)
+  t.after(() => h.stop())
+  await h.start(nativeOne)
+  const ctx = { sessionManager: { getSessionId: () => nativeOne } }
+  const id = (await h.execute({ action: "open", identity: "work", url: "https://example.test" })).details.browser.browserSessionId
+  const approved: any[] = []
+  h.authorize((event: any) => { approved.push(event.input); assert.equal(event.input.identity, "work"); event.reply(Promise.resolve(undefined)) })
+  const sequence = await h.execute({ action: "sequence", identity: "work", actions: [{ action: "click", role: "button", name: "Submit" }] }, undefined, ctx)
+  sequenceOutcome(sequence, 1, "done")
+  const decisions = await h.execute({ ...runPlan, identity: "work" }, undefined, ctx)
+  assert.equal(decisions.details.decisions.reason, "done")
+  assert(approved.some(a => a.action === "snapshot")); assert(approved.some(a => a.action === "click"))
+  assert(h.fake.calls.filter(c => c.command[0] === "click").every(c => c.session === id))
+  assert.equal((await h.execute({ action: "status" })).details.browser.status, "closed")
+})
+
+test("private duplex bridge selects named identities and disconnect revokes their human lease", async t => {
+  const [clientStream, extensionStream] = duplexPair()
+  const client = createBrowserClient(clientStream)
+  const h = harness(fakeBrowser(), undefined, { PI_BROWSER_RPC_FD: "3" }, extensionStream)
+  t.after(async () => { client.close(); await h.stop() })
+  await h.start(nativeOne)
+  const request = (operation: string, payload = {}) => client.request(nativeOne, operation, payload, principal)
+  await assert.rejects(request("status", { identity: "unknown" }), { code: "invalid_browser_request" })
+  assert.equal(h.fake.calls.length, 0)
+  const opened = await h.execute({ action: "open", identity: "work", url: "https://example.test" })
+  const status = await request("status", { identity: "work" })
+  assert.equal(status.identity, "work")
+  assert.equal(status.browserSessionId, opened.details.browser.browserSessionId)
+  const defaultStatus = await request("status", { identity: "" })
+  assert.equal(defaultStatus.identity, "default")
+  assert.equal(defaultStatus.browserSessionId, (await request("status")).browserSessionId)
+  assert.deepEqual(defaultStatus.identities, [{ name: "default", ready: false }, { name: "work", ready: true }])
+  const lease = await request("acquire", { identity: "work", browserSessionId: status.browserSessionId })
+  await assert.rejects(request("renew", { identity: "default", browserSessionId: status.browserSessionId, leaseId: lease.leaseId }), { code: "browser_session_changed" })
+  const frame = await request("frame", { identity: "work" })
+  assert.equal(frame.identity, "work")
+  assert.equal((await request("input", { identity: "work", browserSessionId: status.browserSessionId, leaseId: lease.leaseId,
+    frameId: frame.frameId, request: { action: "reload" } })).accepted, true)
+  await request("release", { identity: "work", browserSessionId: status.browserSessionId, leaseId: lease.leaseId })
+  await h.execute({ action: "open", identity: "", url: "https://example.test" })
+  const defaultLease = await request("acquire", { identity: "", browserSessionId: defaultStatus.browserSessionId })
+  assert.equal(defaultLease.identity, "default")
+  const defaultFrame = await request("frame", { identity: "" })
+  assert.equal(defaultFrame.identity, "default")
+  await request("renew", { identity: "", browserSessionId: defaultStatus.browserSessionId, leaseId: defaultLease.leaseId })
+  assert.equal((await request("input", { identity: "", browserSessionId: defaultStatus.browserSessionId, leaseId: defaultLease.leaseId,
+    frameId: defaultFrame.frameId, request: { action: "reload" } })).identity, "default")
+  await request("release", { identity: "", browserSessionId: defaultStatus.browserSessionId, leaseId: defaultLease.leaseId })
+  await request("acquire", { identity: "work", browserSessionId: status.browserSessionId })
+  const root = h.root().PI_BROWSER_ROOT
+  const disconnected = once(extensionStream, "close")
+  client.close()
+  await disconnected
+  const after = await h.execute({ action: "snapshot", identity: "work" })
+  await assert.rejects(fs.stat(join(root, "control.json")), { code: "ENOENT" })
+  assert.equal(after.details.browser.capabilities.takeover, false)
+  assert.equal(after.details.browser.identity, "work")
+})
+
+test("identity shutdown aborts all local work and session replacement forgets names/login state", async t => {
+  const h = harness()
+  t.after(() => h.stop())
+  await h.start(nativeOne)
+  await h.execute({ action: "open", identity: "work", url: "https://example.test" })
+  await h.execute({ action: "open", identity: "personal", url: "https://example.test" })
+  const entered = deferred()
+  h.fake.hook = async c => {
+    if (c.command[0] !== "wait") return
+    entered.resolve()
+    await new Promise<void>((_r, reject) => c.options.signal!.addEventListener("abort", () => reject(new Error("identity stopped")), { once: true }))
+  }
+  const pending = assert.rejects(h.execute({ action: "wait", identity: "work", milliseconds: 1000 }), /identity stopped/)
+  await entered.promise
+  await h.stop(); await pending
+  assert.equal(h.fake.live.size, 0)
+  h.fake.hook = undefined
+  await h.start(nativeTwo)
+  assert.deepEqual((await h.execute({ action: "status" })).details.browser.identities, [{ name: "default", ready: false }])
+  await assert.rejects(h.execute({ action: "snapshot", identity: "work" }), { code: "invalid_browser_request" })
 })
