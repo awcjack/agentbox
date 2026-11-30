@@ -192,9 +192,10 @@ function updateControls() {
     } else {
       const supported = ctx.commands?.some((command) => command.name === "agentbox-defaults");
       const disabled = !supported || !canChangeConversation(ctx) || ctx.record.settingsBusy;
-      for (const id of ["save-default-model", "save-selected-default-model", "default-model", "save-default-auto", "show-defaults", "default-auto"]) $(id).disabled = disabled;
+      for (const id of ["save-default-model", "save-selected-default-model", "default-model", "default-thinking", "save-default-thinking", "save-default-auto", "show-defaults", "default-auto"]) $(id).disabled = disabled;
       $("save-default-model").disabled ||= !ctx.state.model;
       $("save-selected-default-model").disabled ||= !$("default-model").value;
+      $("save-default-thinking").disabled ||= !defaultThinkingLevels().includes($("default-thinking").value);
       renderDefaultModelStatus(ctx);
       const subagentsSupported = ctx.commands?.some((command) => command.name === "agentbox-subagents");
       for (const id of ["subagent-cap", "save-subagent-cap", "reset-subagent-cap", "show-subagent-cap"]) $(id).disabled = !subagentsSupported || !canChangeConversation(ctx) || ctx.record.settingsBusy;
@@ -2330,6 +2331,21 @@ function openNew({ folder, profile } = {}) {
   $("new-name").focus();
 }
 
+// Saved defaults can target a different model: never use the live level catalog.
+function defaultThinkingLevels() {
+  return ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
+}
+function renderDefaultThinking(ctx) {
+  const root = $("default-thinking"), saved = ctx.meta.defaultModel?.thinkingLevel;
+  root.replaceChildren(element("option", "", saved === null ? "Unset (Pi chooses) — select a level" : "Unknown — select a level"));
+  root.firstChild.value = "";
+  for (const level of defaultThinkingLevels()) {
+    const option = element("option", "", level);
+    option.value = level;
+    root.append(option);
+  }
+  root.value = defaultThinkingLevels().includes(saved) ? saved : "";
+}
 function renderDefaultModelStatus(ctx) {
   const saved = ctx.meta.defaultModel;
   const model = saved ? saved.model ? `${saved.model.provider}/${saved.model.id}` : "unset (Pi chooses)" : "unknown";
@@ -2360,6 +2376,8 @@ $("settings").addEventListener("click", async () => {
   $("model-visibility-status").textContent = "";
   renderModelVisibility(ctx);
   renderDefaultModels(ctx);
+  // Initialize only on open; metadata/catalog refreshes must preserve this draft.
+  renderDefaultThinking(ctx);
   $("settings-dialog").showModal();
   updateControls();
   if (ctx.commands === undefined && !ctx.commandLoading) await loadCommands(ctx);
@@ -2414,6 +2432,11 @@ $("fast-mode").addEventListener("click", () => {
   if (!ctx) return;
   const target = { ctx, nativeId: ctx.meta.nativeSessionId };
   return runSettingsCommand("fast", ctx.meta.fastMode?.enabled ? "off" : "on", target);
+});
+$("default-thinking").addEventListener("change", updateControls);
+$("save-default-thinking").addEventListener("click", () => {
+  const value = $("default-thinking").value;
+  if (defaultThinkingLevels().includes(value)) runSettingsCommand("agentbox-defaults", `thinking ${value}`);
 });
 $("default-model").addEventListener("change", updateControls);
 $("save-selected-default-model").addEventListener("click", () => {

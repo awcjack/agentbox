@@ -79,6 +79,13 @@ idle, writable session selected. The dialog uses the policy extension's existing
 - **Save selected default model** sends `model <provider>/<id>` from the model
   picker, without changing the current session. **Use current model as default**
   remains available and sends `model current`.
+- **Save default thinking** sends `thinking <level>` with one of `off`, `minimal`,
+  `low`, `medium`, `high`, `xhigh`, or `max`. The picker initializes from the saved
+  global thinking level, not live session state. Unknown/unset values show a
+  placeholder, never a medium fallback; select a level before saving. Choices are
+  independent of the live model's supported-level catalog because the saved model
+  may differ. Refreshes preserve the selection while Settings is open; reopening
+  loads the saved value again. Saving does not change the live model or thinking.
 - **Save default auto** sends `auto off` or `auto on`. On requires the extension's
   explicit confirmation, shown in the normal agent-request UI after the dialog
   closes. Cancelling or declining does not enable the default.
@@ -89,8 +96,10 @@ idle, writable session selected. The dialog uses the policy extension's existing
 
 These defaults are global across projects sharing the Pi agent directory, not
 project-specific. They apply to future fresh sessions, not changes to the
-selected session's live model or auto mode. Resuming a session does not apply
-fresh-session defaults. Managed policy can still make auto unavailable.
+selected session's live model, thinking level, or auto mode. Resuming a session
+does not apply fresh-session defaults. Fresh sessions apply saved thinking after
+selecting the model, clamped to its capabilities. An explicit CLI/profile model
+or `--thinking` choice takes precedence. Managed policy can still make auto unavailable.
 
 Settings preserves the unsent draft and attachments and sends only a command via
 `POST /v1/sessions/:id/rpc`, with the displayed native-session precondition.
