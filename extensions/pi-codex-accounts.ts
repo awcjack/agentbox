@@ -74,16 +74,21 @@ export default async function codexAccounts(pi: ExtensionAPI) {
         }
       })();
     });
-  // Pi resolves CLI/default/restored models BEFORE session_start. Bootstrap the
-  // local catalog here, using Pi's own cache + models.json composition instead
-  // of only the bundled list. No login, token refresh or network is needed.
+  // Pi resolves CLI/default/restored models BEFORE session_start. Refresh both
+  // complete public catalogs here, not a curated list of model IDs. Pi owns the
+  // persisted cache, TTL/ETag revalidation, offline fallback and user overlays.
+  // Public catalog refresh never needs or refreshes account credentials, even
+  // when only Codex Work is signed in. PI_OFFLINE still disables network access.
   // The managed CLI uses PI_CODING_AGENT_DIR for both this and its main runtime.
   const catalog = await ModelRuntime.create({
     credentials: new InMemoryCredentialStore(),
     allowModelNetwork: false,
     refreshOnCreate: false,
   });
-  await catalog.refresh({ providers: [native.id], allowNetwork: false });
+  await catalog.refresh({
+    providers: ["openai", native.id],
+    signal: AbortSignal.timeout(10_000),
+  });
   const initialModels = catalog.getProvider(native.id)?.getModels() ?? native.getModels();
   let getModels = () => initialModels;
   const provider: Provider = {
