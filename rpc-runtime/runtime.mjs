@@ -1410,12 +1410,17 @@ function parseAfterId(request, url) {
 // validators are intentionally independent of transcript/tool metadata.
 const browserObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 const browserId = (value) => typeof value === "string" && /^[A-Za-z0-9_-]{1,128}$/.test(value);
+const browserIdentity = (value) => typeof value === "string" && /^[a-z][a-z0-9_-]{0,31}$/.test(value);
 const browserRef = (value) => typeof value === "string" && /^@e[1-9][0-9]{0,8}$/.test(value);
 const browserTime = (value) => Number.isSafeInteger(value) && value >= 0;
 function browserRequest(body) {
   const invalid = () => { throw new HttpError(400, "invalid_browser_request", "Invalid browser request"); };
   if (!browserObject(body) || !["acquire", "renew", "release", "input"].includes(body.operation) || !browserId(body.browserSessionId)) invalid();
   const fields = ["operation", "browserSessionId"];
+  if (Object.hasOwn(body, "identity")) {
+    fields.push("identity");
+    if (body.identity !== "" && !browserIdentity(body.identity)) invalid();
+  }
   if (body.operation !== "acquire") {
     fields.push("leaseId");
     if (!browserId(body.leaseId)) invalid();
@@ -1444,14 +1449,15 @@ function browserRequest(body) {
   }
   if (Object.keys(body).length !== fields.length || Object.keys(body).some((key) => !fields.includes(key))) invalid();
   const { operation, ...payload } = body;
-  return { operation, payload };
+  return { operation, payload: { ...payload, identity: payload.identity === undefined || payload.identity === "" ? "default" : payload.identity } };
 }
 
 function browserResult(data, operation, nativeSessionId, payload, canControl) {
   const invalid = () => { throw new HttpError(502, "browser_failed", "Browser operation failed"); };
   if (!browserObject(data) || data.version !== 1 || data.nativeSessionId !== nativeSessionId || !browserId(data.browserSessionId)
+    || (data.identity === undefined ? "default" : data.identity) !== payload.identity
     || (payload.browserSessionId !== undefined && data.browserSessionId !== payload.browserSessionId)) invalid();
-  const base = { version: 1, nativeSessionId, browserSessionId: data.browserSessionId };
+  const base = { version: 1, nativeSessionId, browserSessionId: data.browserSessionId, identity: payload.identity };
   const control = () => {
     if (!browserObject(data.control) || !["agent", "human"].includes(data.control.mode)) invalid();
     if (data.control.mode === "human" && !browserTime(data.control.expiresAt)) invalid();
@@ -1460,7 +1466,14 @@ function browserResult(data, operation, nativeSessionId, payload, canControl) {
   if (operation === "status") {
     if (data.available !== true || typeof data.ready !== "boolean" || !["tab", "browser"].includes(data.ownership)
       || data.capabilities?.liveView !== true || data.capabilities?.takeover !== true) invalid();
-    return { ...base, available: true, ready: data.ready, ownership: data.ownership,
+    const identities = data.identities === undefined && base.identity === "default"
+      ? [{ name: "default", ready: data.ready }] : data.identities;
+    if (!Array.isArray(identities) || !identities.length || identities.length > 8
+      || identities.some((entry) => !browserObject(entry) || !browserIdentity(entry.name) || typeof entry.ready !== "boolean")
+      || new Set(identities.map((entry) => entry.name)).size !== identities.length
+      || !identities.some((entry) => entry.name === "default")
+      || !identities.some((entry) => entry.name === base.identity && entry.ready === data.ready)) invalid();
+    return { ...base, identities: identities.map(({ name, ready }) => ({ name, ready })), available: true, ready: data.ready, ownership: data.ownership,
       capabilities: { liveView: true, takeover: true }, control: control(), permissions: { view: true, control: canControl } };
   }
   if (operation === "frame") {
@@ -1916,7 +1929,14 @@ export function createRuntime(runtimeConfig, dependencies = {}) {
         session.browserPending++;
         session.touch();
         try {
-          let operation = action === "browser" ? "status" : "frame", payload = {};
+          let operation = action === "browser" ? "status" : "frame", payload = { identity: "default" };
+          if (url.searchParams.has("identity")) {
+            const identity = url.searchParams.get("identity");
+            if (control || url.searchParams.getAll("identity").length !== 1 || (identity !== "" && !browserIdentity(identity))) {
+              throw new HttpError(400, "invalid_browser_request", "Invalid browser request");
+            }
+            payload.identity = identity === "" ? "default" : identity;
+          }
           if (control) {
             const body = await readJson(request, Math.min(config.limits.maxBodyBytes, 64 * 1024));
             validate();
