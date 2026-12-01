@@ -85,6 +85,49 @@ test("switching A → B → A restores each pane independently and disposes brow
   assert.equal(widths.get("--context-width"), "360px");
 });
 
+test("returning to a parked browser reattaches the same pane before SSE, but resumes only once online", () => {
+  const { h, node, session } = harness();
+  const a = session("a"), b = session("b");
+  h.current = a;
+  h.openBrowserPane({ viewState: { mode: "expanded", height: "540px", identity: "work" } });
+  const root = node("context-pane-body").children[0], panel = h.browserPanel;
+  node("context-pane-body").scrollTop = 80;
+  h.closeContextPane({ remember: true, parkBrowser: true });
+  assert.equal(h.suspended, 1);
+  assert.equal(h.disposed, 0);
+  h.current = b; h.openContextPane("/workspace/b.txt");
+  h.closeContextPane({ remember: true, parkBrowser: true });
+  h.current = a; a.ready = a.online = false; a.restorePane = true;
+  h.restoreContextPane(a); h.syncBrowserPane(a);
+  assert.equal(node("context-pane-body").children[0], root);
+  assert.equal(node("context-pane-body").scrollTop, 80);
+  assert.equal(h.browserPanel, panel);
+  assert.equal(h.mounts.length, 1);
+  assert.deepEqual(h.visibility, []);
+  a.ready = a.online = true; h.syncBrowserPane(a);
+  assert.deepEqual(h.visibility, [true]);
+  a.meta.nativeSessionId = "new-native"; h.syncBrowserPane(a);
+  assert.equal(h.disposed, 1);
+  assert.equal(node("context-pane").hidden, true);
+});
+
+test("parked panes are bounded and never reused for a different native session", () => {
+  const { h, session } = harness();
+  const contexts = Array.from({ length: 5 }, (_, id) => session(id));
+  for (const ctx of contexts) {
+    h.current = ctx; h.openBrowserPane();
+    h.closeContextPane({ remember: true, parkBrowser: true });
+  }
+  assert.equal(h.parkedBrowserPanes.size, 4);
+  assert.equal(h.parkedBrowserPanes.has(0), false);
+  assert.equal(h.disposed, 1);
+  const ctx = contexts[1]; h.current = ctx; ctx.restorePane = true; ctx.meta.nativeSessionId = "replacement";
+  h.restoreContextPane(ctx);
+  assert.equal(h.parkedBrowserPanes.has(ctx.id), false);
+  assert.equal(h.disposed, 2);
+  assert.equal(h.browserPanel, null);
+});
+
 test("Edited files only read workspace media on click in the owning, eligible session", () => {
   const { h, node, session } = harness();
   const a = session("a"); h.current = a;

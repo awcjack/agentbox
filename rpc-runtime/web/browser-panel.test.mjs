@@ -675,6 +675,65 @@ test("hiding the host tab leaves the same pane mounted and resumes read-only", a
   mounted.dispose();
 });
 
+test("parking keeps pixels and disclosure state but drops controls, refs and drafts until a fresh preview", async () => {
+  const doc = { createElement: tag => new FakeElement(tag, doc) }, root = new FakeElement("div", doc);
+  const pending = deferred(); let waiting = false;
+  const f = fixture({ handle: (path, opts) => waiting && !opts.body && path.endsWith("/browser") ? pending.promise : undefined });
+  const mounted = mountBrowserPanel(root, { sessionId: "session/old", nativeSessionId: "native-old", request: f.request, ...f.time });
+  await flush();
+  const [panel] = root.children, all = node => [node, ...node.children.flatMap(all)], nodes = all(panel);
+  const image = nodes.find(n => n.tag === "img"), details = nodes.find(n => n.tag === "details");
+  const byLabel = label => nodes.find(n => n.attributes["aria-label"] === label);
+  nodes.find(n => n.textContent === "Take control").listeners.click(); await flush(); await f.time.tick(250);
+  details.open = true;
+  byLabel("Browser URL").value = "https://private-draft.test/";
+  nodes.find(n => n.tag === "textarea").value = "unsent draft";
+  assert.equal(image.attributes["data-interactive"], "true");
+  const pixels = image.src;
+  mounted.suspend(); await flush();
+  assert.equal(f.mutations("release").length, 1);
+  assert.equal(image.src, pixels);
+  assert.equal(image.attributes["data-interactive"], "false");
+  assert.equal(image.attributes["data-stale"], "true");
+  assert.equal(byLabel("Browser identity").disabled, true);
+  assert.equal(byLabel("Accessibility reference").children.length, 1);
+  assert.equal(byLabel("Browser URL").value, "");
+  assert.ok(nodes.filter(n => n.tag === "textarea").every(n => n.value === ""));
+  const requests = f.calls.length;
+  await f.time.tick(30_000);
+  assert.equal(f.calls.length, requests);
+  waiting = true; mounted.setVisible(true); await flush();
+  assert.equal(image.src, pixels, "no blank frame while status is pending");
+  assert.equal(details.open, true);
+  assert.equal(root.children[0], panel);
+  pending.reject(Object.assign(new Error("Access denied"), { status: 403 })); await flush();
+  assert.equal(image.hidden, true, "failed revalidation clears the retained preview");
+  assert.equal(f.mutations("acquire").length, 1);
+  mounted.dispose();
+});
+
+test("a resumed pane clears parked pixels as soon as status reports a different browser", async () => {
+  const doc = { createElement: tag => new FakeElement(tag, doc) }, root = new FakeElement("div", doc);
+  const pending = deferred(); let replaced = false;
+  const f = fixture({ handle(path, opts) {
+    if (!replaced || opts.body) return;
+    if (path.endsWith("/frame")) return pending.promise;
+    return { ...binding, browserSessionId: "browser-new", available: true, ready: true,
+      permissions: { view: true, control: true }, capabilities: { liveView: true, takeover: true }, control: { mode: "agent" } };
+  } });
+  const mounted = mountBrowserPanel(root, { sessionId: "session/old", nativeSessionId: "native-old", request: f.request, ...f.time });
+  await flush();
+  const all = node => [node, ...node.children.flatMap(all)], image = all(root).find(node => node.tag === "img");
+  mounted.suspend();
+  assert.equal(image.hidden, false);
+  replaced = true; mounted.setVisible(true); await flush();
+  assert.equal(image.hidden, true, "do not wait for the replacement browser's frame to clear the old one");
+  pending.resolve({ ...frame(f.time.now()), browserSessionId: "browser-new" }); await flush();
+  assert.equal(image.hidden, false);
+  assert.equal(image.attributes["data-interactive"], "false");
+  mounted.dispose();
+});
+
 test("corner drag shrinks and grows the pane with the preview without sending browser input", async () => {
   const doc = { createElement: tag => new FakeElement(tag, doc), defaultView: { innerHeight: 960 } }, root = new FakeElement("div", doc);
   const f = fixture(); let paneWidth = 600, capture;
