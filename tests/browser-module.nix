@@ -80,7 +80,7 @@ let
     allowedDomains = [ ];
     maxOutputChars = 16000;
     commandTimeoutMs = 30000;
-    idleTimeoutMs = 300000;
+    idleTimeoutMs = 1800000;
   };
   customBrowser = {
     decisions = {

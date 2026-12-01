@@ -60,7 +60,7 @@ export type BrowserRunner = (file: string, args: string[], options: RunOptions) 
 
 export function parseBrowserConfig(value: unknown): BrowserConfig {
   const b = (value as any)?.browser
-  if (b === undefined || b?.enable === false) return { enable: false, delegation: "tabs", allowedDomains: [], maxOutputChars: 16000, commandTimeoutMs: 30000, idleTimeoutMs: 300000 }
+  if (b === undefined || b?.enable === false) return { enable: false, delegation: "tabs", allowedDomains: [], maxOutputChars: 16000, commandTimeoutMs: 30000, idleTimeoutMs: 1800000 }
   if (!b || b.enable !== true || !["tabs", "isolated"].includes(b.delegation)
     || !Array.isArray(b.allowedDomains) || b.allowedDomains.length > 128
     || b.allowedDomains.some((s: unknown) => typeof s !== "string" || s.length > 253 || !/^(\*\.)?[a-zA-Z0-9](?:[a-zA-Z0-9.-]*[a-zA-Z0-9])?$/.test(s))) {

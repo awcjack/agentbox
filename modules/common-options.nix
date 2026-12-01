@@ -271,8 +271,8 @@ in
 
         idleTimeoutMs = lib.mkOption {
           type = lib.types.ints.between 10000 3600000;
-          default = 300000;
-          description = "Idle browser cleanup timeout in milliseconds.";
+          default = 1800000;
+          description = "Idle cleanup timeout per managed browser daemon in milliseconds. Activity in one named identity does not keep other identities alive.";
         };
 
         shmSize = lib.mkOption {
