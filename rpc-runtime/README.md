@@ -104,6 +104,18 @@ streaming, queued work, pending UI, conversation replacement, and offline/read-o
 sessions prevent starting settings operations. Failed writes are never retried.
 Refresh retries command discovery; upgrading the extension requires a new process.
 
+### Default persistence in sandboxed sessions
+
+Sandbox config copies remain private and disposable. Explicit default saves go
+through a defaults-only supervisor bridge (fd 6) to Pi's shared global settings,
+using Pi's settings lock. New sessions read that same store. Authentication and
+arbitrary settings are never exposed through this bridge or mounted writable.
+
+A bridge write requires a matching user-issued defaults command; auto-on also
+requires its broad-authorization confirmation. Bridge failures report a save
+failure, never silently save to the disposable copy. Restart the pi-rpc service
+after upgrading to enable the bridge for newly launched sessions.
+
 ### Session thinking level
 
 The thinking-level selector beside the model shows Pi's current reasoning effort.
@@ -302,7 +314,8 @@ permissions are requested by this feature.
 Sandboxed RPC sessions use a supervisor-owned `pi-post` broker, automatically.
 The supervisor persists metadata and queues in its `~/.pi/agent/post` (or
 `PI_POST_DIR`). Each Pi receives only its authenticated duplex channel on fd 5;
-fd 3 remains browser-only and fd 4 remains Bubblewrap argument transport. The
+fd 3 remains browser-only, fd 4 remains Bubblewrap argument transport, and fd 6
+carries only explicit default-setting operations. The
 bootstrap closes all other inherited descriptors. The registry, mailbox tree,
 sibling projects, and sibling histories are never mounted into the sandbox.
 
