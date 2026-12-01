@@ -13,7 +13,8 @@ function harness() {
     window, document, token: "memory-only-fixture", login: { open: false },
     current: { meta: { id: "selected" }, record, online: true, controller: new AbortController() },
     Date: { now: () => 10_000 }, AbortController,
-    sessionPoll: null, folderPoll: null, clearTimeout, browserPanel: null,
+    sessionPoll: null, folderPoll: null, clearTimeout,
+    parkedBrowserPanes: new Map([["other", {}]]), discardParkedBrowser: id => h.parkedBrowserPanes.delete(id),
     $: () => h.login,
     active: (ctx) => !ctx.controller.signal.aborted,
     activate: (meta, options) => {
@@ -52,6 +53,7 @@ test("cached-page suspension keeps auth and restores the stream on pageshow", ()
   assert.equal(h.login.open, false);
   assert.equal(h.current.controller.signal.aborted, true);
   assert.equal(calls.pane, 1);
+  assert.equal(h.parkedBrowserPanes.size, 0);
   emit("pageshow", { persisted: true });
   assert.equal(calls.activations, 1);
   assert.equal(calls.polls, 1);

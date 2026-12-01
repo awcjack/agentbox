@@ -85,6 +85,9 @@ let current = null, sessions = [], profiles = [], history = [], readOnly = false
 let endTarget = null, deleteDenied = false;
 let conversationTarget = null, settingsTarget = null;
 let browserPanel = null, browserBinding = null;
+// Recently used panes stay detached and paused until their conversation returns.
+const parkedBrowserPanes = new Map();
+const MAX_PARKED_BROWSER_PANES = 4;
 let subagentViewer = null;
 let filePreview = null, previewBinding = null, contextRevision = 0, contextText = null;
 const records = new Map();
@@ -169,10 +172,29 @@ function canExportConversation(ctx) {
     && !ctx.state.isCompacting && !ctx.state.pendingMessageCount && !ctx.meta.pendingUi?.length
     && !ctx.record.sending && !ctx.record.autoModeBusy && !ctx.modelBusy && !ctx.thinkingBusy);
 }
-function browserViewAvailable(ctx) {
-  return Boolean(ctx && active(ctx) && ctx.ready && ctx.online && ctx.meta?.status === "running"
+function browserPaneEligible(ctx) {
+  return Boolean(ctx && active(ctx) && ctx.meta?.status === "running"
     && ctx.meta.nativeSessionId && !ctx.record.ending && !ctx.record.conversationBusy
     && !ctx.replacing && !ctx.meta.conversationReplacing);
+}
+function browserViewAvailable(ctx) {
+  return browserPaneEligible(ctx) && ctx.ready && ctx.online;
+}
+function syncBrowserPane(ctx) {
+  if (!browserPanel) return;
+  if (browserBinding.ctx !== ctx || browserBinding.nativeId !== ctx?.meta.nativeSessionId || !browserPaneEligible(ctx)) {
+    closeContextPane();
+  } else if (browserViewAvailable(ctx)) {
+    browserBinding.waiting = false;
+    const visible = !document.hidden;
+    if (browserBinding.visible !== visible) {
+      browserBinding.visible = visible;
+      if (visible) browserPanel.setVisible(true);
+      else browserPanel.suspend();
+    }
+  } else if (!browserBinding.waiting) {
+    closeContextPane();
+  }
 }
 function canDownloadFile(ctx) {
   return canWrite(ctx, "prompt") && Boolean(ctx.meta.nativeSessionId);
@@ -182,7 +204,7 @@ function updateControls() {
   $("open-file").disabled = !canDownloadFile(ctx) || Boolean(ctx?.record.downloading);
   if (previewBinding && (previewBinding.ctx !== ctx || previewBinding.nativeId !== ctx?.meta.nativeSessionId || !canDownloadFile(ctx))) closeContextPane();
   $("open-browser").disabled = !browserViewAvailable(ctx);
-  if (browserPanel && (!browserViewAvailable(ctx) || browserBinding?.ctx !== ctx || browserBinding?.nativeId !== ctx?.meta.nativeSessionId)) closeContextPane();
+  syncBrowserPane(ctx);
   if (ctx?.restorePane) restoreContextPane(ctx);
   $("export-conversation").disabled = !canExportConversation(ctx);
   $("export-conversation").textContent = ctx?.record.exporting ? "Exporting..." : "Export JSON";
@@ -1080,18 +1102,32 @@ function rememberContextPane(ctx) {
   };
 }
 
+function discardParkedBrowser(id) {
+  const parked = parkedBrowserPanes.get(id);
+  parkedBrowserPanes.delete(id);
+  parked?.panel.dispose();
+}
+
 function restoreContextPane(ctx) {
   if (!ctx.restorePane) return;
   const saved = ctx.record.paneState;
   if (!saved || saved.nativeId !== ctx.meta.nativeSessionId) {
-    ctx.restorePane = false; delete ctx.record.paneState; return;
+    ctx.restorePane = false; delete ctx.record.paneState; discardParkedBrowser(ctx.id); return;
+  }
+  if (saved.width) $("workspace").style.setProperty("--context-width", saved.width);
+  else $("workspace").style.removeProperty("--context-width");
+  const parked = saved.mode === "browser" && parkedBrowserPanes.get(ctx.id);
+  if (parked && parked.nativeId === saved.nativeId && browserPaneEligible(ctx)) {
+    parkedBrowserPanes.delete(ctx.id);
+    // Reattach immediately, but keep it paused until the stream is confirmed.
+    openBrowserPane({ parked, focus: false });
+    $("context-pane-body").scrollTop = saved.scrollTop;
+    return;
   }
   if (!ctx.ready || !ctx.online || !active(ctx)) return;
   if (saved.mode === "browser" && !browserViewAvailable(ctx)) return;
   if (saved.mode === "workspace-file" && (!canDownloadFile(ctx) || ctx.record.downloading)) return;
   ctx.restorePane = false;
-  if (saved.width) $("workspace").style.setProperty("--context-width", saved.width);
-  else $("workspace").style.removeProperty("--context-width");
   if (saved.mode === "browser") openBrowserPane({ viewState: saved.browser, focus: false });
   else if (saved.mode === "file") openContextPane(saved.path);
   else if (saved.mode === "workspace-file") {
@@ -1123,9 +1159,9 @@ function dismissContextPane() {
   }
 }
 
-function closeContextPane({ remember = false } = {}) {
+function closeContextPane({ remember = false, parkBrowser = false } = {}) {
   if (remember) rememberContextPane(current);
-  else if (current) { delete current.record.paneState; current.restorePane = false; }
+  else if (current) { delete current.record.paneState; current.restorePane = false; discardParkedBrowser(current.id); }
   closeSubagentPane();
   contextRevision++;
   previewBinding = null;
@@ -1135,7 +1171,13 @@ function closeContextPane({ remember = false } = {}) {
   filePreview?.dispose(); filePreview = null;
   $("download-context-file").hidden = true;
   $("download-context-file").disabled = true;
-  browserPanel?.dispose(); browserPanel = null; browserBinding = null;
+  if (browserPanel && parkBrowser && browserBinding.ctx === current && browserBinding.nativeId === current.meta.nativeSessionId && browserPaneEligible(current)) {
+    discardParkedBrowser(current.id);
+    browserPanel.suspend();
+    parkedBrowserPanes.set(current.id, { panel: browserPanel, root: browserBinding.root, nativeId: browserBinding.nativeId });
+    if (parkedBrowserPanes.size > MAX_PARKED_BROWSER_PANES) discardParkedBrowser(parkedBrowserPanes.keys().next().value);
+  } else browserPanel?.dispose();
+  browserPanel = null; browserBinding = null;
   $("open-browser").setAttribute("aria-expanded", "false");
   const pane = $("context-pane");
   if (!pane || pane.hidden) return;
@@ -1149,9 +1191,9 @@ function closeContextPane({ remember = false } = {}) {
   delete pane.dataset.mode;
 }
 
-function openBrowserPane({ viewState = null, focus = true } = {}) {
+function openBrowserPane({ viewState = null, focus = true, parked = null } = {}) {
   const ctx = current;
-  if (!browserViewAvailable(ctx)) return;
+  if (parked ? !browserPaneEligible(ctx) : !browserViewAvailable(ctx)) return;
   closeContextPane();
   const pane = $("context-pane");
   pane.dataset.mode = "browser";
@@ -1164,11 +1206,14 @@ function openBrowserPane({ viewState = null, focus = true } = {}) {
   // acquire can then release only its original session, never the new selection.
   const ownToken = token;
   const browserApi = createTransport(() => ownToken);
-  browserBinding = { ctx, nativeId: ctx.meta.nativeSessionId };
-  browserPanel = mountBrowserPanel($("context-pane-body"), {
+  const root = parked?.root || element("div");
+  $("context-pane-body").replaceChildren(root);
+  browserBinding = { ctx, nativeId: ctx.meta.nativeSessionId, root, visible: !parked && !document.hidden, waiting: Boolean(parked && !browserViewAvailable(ctx)) };
+  browserPanel = parked?.panel || mountBrowserPanel(root, {
     sessionId: ctx.id, nativeSessionId: browserBinding.nativeId, viewState, paneResize,
     request: (route, options) => browserApi.request(route, options),
   });
+  if (parked) syncBrowserPane(ctx);
   if (focus && !compactHeader.matches) $("context-pane-body").focus();
 }
 
@@ -1858,6 +1903,7 @@ async function runSession(ctx) {
       if (!active(ctx)) return;
       if (error.code === "conversation_locked") { ctx.reset = true; await new Promise((resolve) => setTimeout(resolve, 150)); continue; }
       if ([401, 403, 404, 409, 413].includes(error.status)) {
+        if (browserBinding?.ctx === ctx) closeContextPane();
         ctx.online = false; report(error, ctx); setNetwork("", "Access unavailable"); updateControls(); return;
       }
       if (!ctx.reset && error.name !== "AbortError") showNotice(`${error.message || "The connection was interrupted."} Check your secure network/VPN. Reconnecting without resending prompts.`, true);
@@ -2104,6 +2150,9 @@ $("tabs-dialog").addEventListener("click", (event) => {
 });
 function renderTabs() {
   openTabs = openTabs.filter((id) => sessions.some((session) => session.id === id));
+  for (const [id, parked] of parkedBrowserPanes) {
+    if (!openTabs.includes(id) || !sessions.some(session => session.id === id && session.nativeSessionId === parked.nativeId && session.status === "running" && !session.conversationReplacing)) discardParkedBrowser(id);
+  }
   if (token && !pendingTabs) saveTabs(tabStorage, openTabs, current?.id || null);
   const root = $("session-tabs");
   const signature = JSON.stringify([current?.id, openTabs.map((id) => {
@@ -2158,6 +2207,7 @@ function renderTabs() {
 function closeTab(id) {
   const index = openTabs.indexOf(id);
   openTabs = openTabs.filter((value) => value !== id);
+  discardParkedBrowser(id);
   if (current?.id === id) {
     closeContextPane({ remember: true });
     current.controller.abort(); clearTimeout(current.refreshTimer); selection++;
@@ -2178,7 +2228,7 @@ function activate(meta, { reconnect = false } = {}) {
   updateTabTitle(meta.id);
   // Selecting the current conversation is navigation, not a reconnect request.
   if (!reconnect && current?.id === meta.id && active(current)) { drawer(false); return; }
-  closeContextPane({ remember: true });
+  closeContextPane({ remember: true, parkBrowser: true });
   selection++;
   if (current) { current.controller.abort(); clearTimeout(current.refreshTimer); }
   const ctx = { id: meta.id, meta, record: record(meta.id), controller: new AbortController(), state: {}, stateRevision: 0, uiRevision: 0, tools: new Map(), partial: null, bash: null, ready: false, online: false, cursor: 0, restorePane: true };
@@ -2187,6 +2237,7 @@ function activate(meta, { reconnect = false } = {}) {
   else $("workspace").style.removeProperty("--context-width");
   ctx.record.models = [];
   current = ctx; followBottom = true; setComposerCompact(false);
+  if (parkedBrowserPanes.has(ctx.id)) restoreContextPane(ctx);
   rememberRecent(meta);
   $("approvals").replaceChildren(); restoreDraft(); renderMessages(); renderSessions(); renderModels(ctx); drawer(false);
   showNotice(ctx.record.notice?.message || "", ctx.record.notice?.error);
@@ -2782,6 +2833,7 @@ function logout(message = "", { clearRemembered = true, clearNavigation = true }
   closeMobileTabs();
   if (clearNavigation) { clearTabs(tabStorage); pendingTabs = null; }
   closeContextPane(); // Release with the old credential/identity before clearing auth.
+  for (const id of parkedBrowserPanes.keys()) discardParkedBrowser(id);
   epoch++; selection++; listVersion++;
   token = ""; auth.abort(); auth = new AbortController();
   clearTimeout(sessionPoll); sessionPoll = null; endedHistory.clear();
@@ -2971,7 +3023,6 @@ function recoverConnection() {
 }
 window.addEventListener("focus", () => { renderSessions(); if (current && (!current.online || !active(current))) recoverConnection(); });
 document.addEventListener("visibilitychange", () => {
-  browserPanel?.setVisible(!document.hidden);
   if (!document.hidden) recoverConnection();
   renderSessions(); updateControls();
 });
@@ -2985,6 +3036,7 @@ window.addEventListener("pagehide", () => {
   // A cached mobile page is suspended, not logged out. Keep credentials/drafts
   // in memory and navigation in sessionStorage; no credentials are written here.
   closeContextPane({ remember: true });
+  for (const id of parkedBrowserPanes.keys()) discardParkedBrowser(id);
   if (current) { current.online = false; current.controller.abort(); clearTimeout(current.refreshTimer); }
   clearTimeout(sessionPoll); clearTimeout(folderPoll);
 });

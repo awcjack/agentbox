@@ -367,11 +367,10 @@ test("hide/show invalidates pending reads and resumes even if the old response a
   await f.time.tick(20_000);
   assert.equal(f.calls.length, 2);
   assert.equal(f.controller.getState().disposed, false);
-  f.controller.setVisible(true);
   block = false;
+  f.controller.setVisible(true); await flush();
+  assert.equal(f.controller.getState().frame.frameId, "frame-1", "resume does not wait for an aborted request to settle");
   pending.resolve(frame(f.time.now(), "before-hide")); await flush();
-  assert.equal(f.controller.getState().frame, null);
-  await f.time.tick(0);
   assert.equal(f.controller.getState().frame.frameId, "frame-1");
   assert.equal(f.calls.at(-1).signal.aborted, false);
   f.controller.dispose();
@@ -635,7 +634,8 @@ test("app lifecycle seams dispose browser before auth reset and preserve file mo
   assert.match(app, /function logout[^]*?closeContextPane\(\)[^]*?token = ""/);
   assert.match(app, /function closeTab[^]*?if \(current\?\.id === id\) \{\s*closeContextPane\(\{ remember: true \}\)/);
   assert.match(app, /function openContextPane\(path\)[^]*?closeContextPane\(\)[^]*?pane.dataset.mode = "file"/);
-  assert.match(app, /visibilitychange[^]*?browserPanel\?\.setVisible\(!document.hidden\)/);
+  assert.match(app, /visibilitychange[^]*?updateControls\(\)/);
+  assert.match(app, /function syncBrowserPane[^]*?!document.hidden[^]*?browserPanel\.setVisible\(true\)[^]*?browserPanel\.suspend\(\)/);
   assert.doesNotMatch(app, /function browserViewAvailable[^}]*document.hidden/);
   assert.match(app, /browserBinding\?\.ctx === ctx\) closeContextPane\(\)/);
   assert.match(app, /createTransport\(\(\) => ownToken\)/);

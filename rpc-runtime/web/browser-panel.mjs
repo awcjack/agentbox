@@ -68,7 +68,8 @@ export function createBrowserController({ sessionId, nativeSessionId, request, o
     const fresh = Boolean(frame && frameDeadline > time);
     const held = Boolean(lease && lease.deadline > time);
     const control = visible && !disposed && !busy && status?.permissions.control === true && status?.capabilities.takeover === true;
-    return { identity, identities, canSwitchIdentity: !disposed && !busy && !held, status, frame, frameDeadline, message, busy, pendingOperation, disposed, held, fresh,
+    return { identity, identities, canSwitchIdentity: visible && !disposed && !busy && !held, status, frame, frameDeadline, message, busy, pendingOperation, disposed, held, fresh,
+      awaitingStatus: message === connecting || message === paused, previewFailed: failures > 0,
       canAcquire: control && status.ready === true && status.control.mode === "agent" && !held,
       canInput: control && held && fresh,
       canRelease: visible && !disposed && !busy && held };
@@ -136,6 +137,7 @@ export function createBrowserController({ sessionId, nativeSessionId, request, o
         restoreIdentity = null;
         if (selectIdentity(saved)) return;
       }
+      const firstStatus = !status;
       status = next;
       if (lease && (!next.ready || next.permissions.control !== true || next.capabilities.takeover !== true || next.control.mode !== "human" || lease.deadline <= now())) {
         forgetLease(); ownRevision = revision;
@@ -145,7 +147,7 @@ export function createBrowserController({ sessionId, nativeSessionId, request, o
         : next.control.mode === "human" ? "Another human control lease is active."
         : next.permissions.control && next.capabilities.takeover === true ? "Viewing the main conversation's tab. Take control to interact." : "Read-only browser preview (server permission/capability).");
       if (!next.ready) { frame = null; frameDeadline = -Infinity; failures = 0; emit(); return; }
-      if (replaced) emit();
+      if (replaced || firstStatus) emit();
       const sentAt = now();
       const nextFrame = await call("/frame", undefined, signal);
       if (disposed || ownRevision !== revision) return;
@@ -182,8 +184,7 @@ export function createBrowserController({ sessionId, nativeSessionId, request, o
       // The old read must neither clear its single-flight guard nor reschedule it.
       if (polling !== signal) return;
       polling = false;
-      if (signal.aborted) schedulePoll(0); // A hide/show can occur before the old read settles.
-      else if (failures) schedulePoll(Math.min(8000, 1000 * 2 ** failures)); else refreshSoon();
+      if (failures) schedulePoll(Math.min(8000, 1000 * 2 ** failures)); else refreshSoon();
     }
   }
   function scheduleRenew(delay = RENEW_INTERVAL) {
@@ -278,7 +279,7 @@ export function createBrowserController({ sessionId, nativeSessionId, request, o
       if (disposed || next === visible) return;
       visible = next;
       if (!visible) {
-        reads.abort(); clearTimer(pollTimer);
+        reads.abort(); clearTimer(pollTimer); polling = false;
         forgetLease(); status = null; frameDeadline = -Infinity;
         controlError = ""; failures = 0; message = paused;
       } else {
@@ -464,13 +465,13 @@ export function mountBrowserPanel(root, options) {
   for (const input of [text, key, url]) { input.autocomplete = "off"; input.spellcheck = false; }
   const advanced = node("details"); advanced.append(node("summary", "Reference and navigation controls"), hint, actions);
   panel.append(identityLabel, identityHint, notice, addressBar, viewport, age, previewOptions, directHint, resolutionFields, resolutionNote, advanced); root.replaceChildren(panel);
-  let shownFrame, shownRefs = "", shownIdentity = "default", shownIdentities = "";
+  let shownFrame, frozenPreview, shownRefs = "", shownIdentity = "default", shownIdentities = "";
   let direct, wheelX = 0, wheelY = 0;
   const now = options.now || monotonicNow;
   const controller = createBrowserController({ visible: !doc.hidden, ...options, initialIdentity: options.viewState?.identity, now, onChange(state) {
     if (shownIdentity !== state.identity) {
       shownIdentity = state.identity;
-      direct?.reset(); shownFrame = null; shownRefs = "";
+      direct?.reset(); shownFrame = frozenPreview = null; shownRefs = "";
       image.removeAttribute("src"); image.hidden = true; refs.replaceChildren(); refs.value = "";
       address.value = keyboard.value = text.value = key.value = url.value = "";
       addressDraft = resolutionDraft = false; wheelX = wheelY = 0;
@@ -501,8 +502,15 @@ export function mountBrowserPanel(root, options) {
     direct?.update(state);
     // A control request consumes the actionable frame, but need not blank the
     // preview or reset a reference the operator is using on every lease renewal.
-    // Retained pixels/refs are display-only until a fresh frame is acknowledged.
-    const preview = state.frame || (!state.disposed && state.status?.ready && shownFrame?.browserSessionId === state.status.browserSessionId ? shownFrame : null);
+    // A suspended pane can show its last pixels while reconnecting, but never
+    // keep a frame binding or refs, or display them after failed revalidation.
+    if (frozenPreview && (state.frame || state.disposed || state.previewFailed || (state.status
+      ? !state.status.ready || state.status.browserSessionId !== frozenPreview.browserSessionId
+      : !state.awaitingStatus))) {
+      if (shownFrame === frozenPreview) shownFrame = null;
+      frozenPreview = null;
+    }
+    const preview = state.frame || frozenPreview || (!state.disposed && state.status?.ready && shownFrame?.browserSessionId === state.status.browserSessionId ? shownFrame : null);
     const stale = preview && now() >= state.frameDeadline;
     image.setAttribute("data-stale", String(Boolean(stale)));
     age.textContent = !preview ? "Waiting for browser preview…" : stale ? "Preview is stale · waiting for a fresh frame." : state.pendingOperation === "acquire" ? "Taking control…" : state.held ? "Live · you have control" : "Live · viewing browser";
@@ -517,11 +525,12 @@ export function mountBrowserPanel(root, options) {
         preset.value = ["1280x720", "1920x1080", "1440x900", "1366x768", "768x1024", "390x844", "360x800"].includes(size) ? size : "custom";
       }
     }
-    if (shownFrame !== preview) {
-      shownFrame = preview;
+    if (shownFrame !== preview || (!preview && !image.hidden)) {
       if (preview) {
-        image.src = `data:image/jpeg;base64,${preview.data}`; image.hidden = false;
+        if (shownFrame?.data !== preview.data || image.hidden) image.src = `data:image/jpeg;base64,${preview.data}`;
+        image.hidden = false;
       } else { image.removeAttribute("src"); image.hidden = true; }
+      shownFrame = preview;
       // Do not disturb keyboard selection on each 1fps poll if the complete
       // reference inventory is unchanged. Any inventory change resets selection.
       const nextRefs = preview ? JSON.stringify(preview.refs) : "";
@@ -583,6 +592,20 @@ export function mountBrowserPanel(root, options) {
   controller.start();
   return {
     setVisible(visible) { if (!visible) stopResize(); controller.setVisible(visible); },
+    suspend() {
+      stopResize(); direct.reset();
+      if (shownFrame && shownFrame !== frozenPreview) {
+        const { browserSessionId, data, width, height } = shownFrame;
+        frozenPreview = { browserSessionId, data, width, height };
+      }
+      addressDraft = resolutionDraft = false;
+      address.value = keyboard.value = text.value = key.value = url.value = "";
+      width.value = String(frozenPreview?.width ?? 1280); height.value = String(frozenPreview?.height ?? 720);
+      const size = `${width.value}x${height.value}`;
+      preset.value = [...preset.children].some(option => option.value === size) ? size : "custom";
+      direction.value = "down"; amount.value = "500";
+      controller.setVisible(false);
+    },
     getViewState() { return { mode: viewMode, height: viewport.style.height, identity: controller.getViewIdentity() }; },
-    dispose() { stopResize(); direct.dispose(); controller.dispose(); shownFrame = null; shownRefs = ""; image.removeAttribute("src"); address.value = keyboard.value = text.value = key.value = url.value = ""; root.replaceChildren(); } };
+    dispose() { stopResize(); direct.dispose(); controller.dispose(); shownFrame = frozenPreview = null; shownRefs = ""; image.removeAttribute("src"); address.value = keyboard.value = text.value = key.value = url.value = ""; root.replaceChildren(); } };
 }

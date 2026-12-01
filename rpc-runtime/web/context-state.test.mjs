@@ -20,18 +20,21 @@ function harness() {
   const h = {
     current: null, contextRevision: 0, contextText: null,
     previewBinding: null, filePreview: null, browserPanel: null, browserBinding: null, paneResize: {},
-    token: "fixture", mounts: [], disposed: 0,
+    token: "fixture", mounts: [], disposed: 0, suspended: 0, visibility: [],
+    parkedBrowserPanes: new Map(), MAX_PARKED_BROWSER_PANES: 4,
     $: node, closeSubagentPane() {},
     contextPane: node("context-pane"), contextReturnFocus: null,
     compactHeader: { matches: false }, document: { activeElement: null, createTextNode: textContent => ({ textContent }) },
     main: { contains: () => false }, syncWorkspaceInert() {},
     active: ctx => h.current === ctx,
-    browserViewAvailable: ctx => h.current === ctx && ctx.ready && ctx.online && ctx.readable !== false,
+    browserPaneEligible: ctx => h.current === ctx && ctx.readable !== false,
+    browserViewAvailable: ctx => h.browserPaneEligible(ctx) && ctx.ready && ctx.online,
     canDownloadFile: ctx => h.current === ctx && ctx.writable !== false,
     createTransport: () => ({ request() {} }),
     mountBrowserPanel: (_root, options) => {
       h.mounts.push(options);
-      return { getViewState: () => options.viewState || { mode: "normal", height: "" }, dispose: () => h.disposed++ };
+      return { getViewState: () => options.viewState || { mode: "normal", height: "" },
+        dispose: () => h.disposed++, suspend: () => h.suspended++, setVisible: value => h.visibility.push(value) };
     },
     visibleMessages: () => [],
     findFilePreview: (_messages, _results, path) => ({ path, text: "Preview text" }),
@@ -44,6 +47,7 @@ function harness() {
     }),
   };
   vm.createContext(h);
+  vm.runInContext(source.slice(source.indexOf("function syncBrowserPane("), source.indexOf("function canDownloadFile(")), h);
   vm.runInContext(source.slice(source.indexOf("function rememberContextPane("), source.indexOf("function renderFileChangesCard(")), h);
   const session = id => ({ id, meta: { nativeSessionId: `native-${id}` }, record: { messages: [] }, tools: new Map(), ready: true, online: true });
   return { h, node, session, widths };
@@ -185,8 +189,9 @@ test("permission loss waits without reading a workspace file", () => {
 
 test("switch capture precedes abort/selection change, while logout still clears all records", () => {
   const activate = source.slice(source.indexOf("function activate("), source.indexOf("async function createSession("));
-  assert.ok(activate.indexOf("closeContextPane({ remember: true })") < activate.indexOf("current.controller.abort()"));
-  assert.ok(activate.indexOf("closeContextPane({ remember: true })") < activate.indexOf("current = ctx"));
+  const park = activate.indexOf("closeContextPane({ remember: true, parkBrowser:");
+  assert.ok(park >= 0 && park < activate.indexOf("current.controller.abort()"));
+  assert.ok(park < activate.indexOf("current = ctx"));
   assert.match(activate, /restorePane: true/);
   const logout = source.slice(source.indexOf("function logout("), source.indexOf("async function connectWithToken("));
   assert.match(logout, /records.clear\(\)/);
