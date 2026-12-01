@@ -80,6 +80,8 @@ in
       testSource = pkgs.runCommand "pi-goal-test-source" { } ''
         mkdir -p $out/tests $out/extensions
         cp ${./tests/pi-goal.mjs} $out/tests/pi-goal.mjs
+        cp ${./rpc-runtime/defaults-store.mjs} $out/extensions/defaults-store.mjs
+        cp ${./rpc-runtime/defaults-channel.mjs} $out/extensions/defaults-channel.mjs
         cp ${./extensions/path-policy.ts} $out/extensions/path-policy.ts
         cp ${./extensions/pi-policy.ts} $out/extensions/pi-policy.ts
         cp ${./extensions/pi-approval.ts} $out/extensions/pi-approval.ts
@@ -167,6 +169,8 @@ in
       testSource = pkgs.runCommand "pi-bulk-extension-test-source" { } ''
         mkdir -p $out/tests $out/extensions
         cp ${./tests/pi-bulk.mjs} $out/tests/pi-bulk.mjs
+        cp ${./rpc-runtime/defaults-store.mjs} $out/extensions/defaults-store.mjs
+        cp ${./rpc-runtime/defaults-channel.mjs} $out/extensions/defaults-channel.mjs
         cp ${./extensions/pi-bulk.ts} $out/extensions/pi-bulk.ts
         cp ${./extensions/pi-policy.ts} $out/extensions/pi-policy.ts
         cp ${./extensions/pi-approval.ts} $out/extensions/pi-approval.ts
@@ -251,6 +255,8 @@ in
       testSource = pkgs.runCommand "pi-workflow-extension-test-source" { } ''
         mkdir -p $out/tests/fixtures $out/extensions
         cp ${./tests/pi-workflow.ts} $out/tests/pi-workflow.ts
+        cp ${./rpc-runtime/defaults-store.mjs} $out/extensions/defaults-store.mjs
+        cp ${./rpc-runtime/defaults-channel.mjs} $out/extensions/defaults-channel.mjs
         cp ${./tests/pi-approval.ts} $out/tests/pi-approval.ts
         cp ${./tests/fixtures/pi-approval-child.ts} $out/tests/fixtures/pi-approval-child.ts
         cp ${./extensions/pi-workflow.ts} $out/extensions/pi-workflow.ts
@@ -272,6 +278,8 @@ in
       testSource = pkgs.runCommand "pi-policy-extension-test-source" { } ''
         mkdir -p $out/tests $out/extensions
         cp ${./tests/pi-policy.ts} $out/tests/pi-policy.ts
+        cp ${./rpc-runtime/defaults-store.mjs} $out/extensions/defaults-store.mjs
+        cp ${./rpc-runtime/defaults-channel.mjs} $out/extensions/defaults-channel.mjs
         cp ${./extensions/path-policy.ts} $out/extensions/path-policy.ts
         cp ${./tests/pi-defaults.ts} $out/tests/pi-defaults.ts
         cp ${./tests/pi-auto-session.mjs} $out/tests/pi-auto-session.mjs
@@ -327,6 +335,9 @@ in
         cp ${./rpc-runtime/sandbox.mjs} $out/sandbox.mjs
         cp ${./rpc-runtime/nix-builds.mjs} $out/nix-builds.mjs
         cp ${./rpc-runtime/browser-channel.mjs} $out/browser-channel.mjs
+        cp ${./rpc-runtime/defaults-store.mjs} $out/defaults-store.mjs
+        cp ${./rpc-runtime/defaults-channel.mjs} $out/defaults-channel.mjs
+        cp ${./rpc-runtime/defaults-authority.mjs} $out/defaults-authority.mjs
         cp ${./rpc-runtime/post-broker.mjs} $out/post-broker.mjs
         cp ${./rpc-runtime/post-client.mjs} $out/post-client.mjs
         cp ${./rpc-runtime/post-cli.mjs} $out/post-cli.mjs

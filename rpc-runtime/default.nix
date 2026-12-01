@@ -33,7 +33,7 @@ stdenvNoCC.mkDerivation {
   installPhase = ''
     runHook preInstall
     mkdir -p $out/libexec/agentbox-pi-rpc-runtime $out/bin
-    cp main.mjs runtime.mjs diagnostics.mjs sandbox.mjs nix-builds.mjs browser-channel.mjs post-broker.mjs post-client.mjs post-cli.mjs history.mjs folders.mjs downloads.mjs discover-profiles.mjs package.json supervise.sh $out/libexec/agentbox-pi-rpc-runtime/
+    cp main.mjs runtime.mjs diagnostics.mjs sandbox.mjs nix-builds.mjs browser-channel.mjs defaults-store.mjs defaults-channel.mjs defaults-authority.mjs post-broker.mjs post-client.mjs post-cli.mjs history.mjs folders.mjs downloads.mjs discover-profiles.mjs package.json supervise.sh $out/libexec/agentbox-pi-rpc-runtime/
     cp -r web $out/libexec/agentbox-pi-rpc-runtime/web
     makeWrapper ${nodejs_22}/bin/node $out/bin/pi-rpc-runtime \
       --add-flags $out/libexec/agentbox-pi-rpc-runtime/main.mjs
@@ -45,7 +45,8 @@ stdenvNoCC.mkDerivation {
     ''}
     ${lib.optionalString (pi-coding-agent != null) ''
       wrapProgram $out/bin/pi-rpc-runtime \
-        --prefix PATH : ${lib.makeBinPath [ pi-coding-agent ]}
+        --prefix PATH : ${lib.makeBinPath [ pi-coding-agent ]} \
+        --set PI_RPC_PI_PACKAGE_DIR ${pi-coding-agent}/lib/node_modules/pi-monorepo
     ''}
     makeWrapper ${bash}/bin/bash $out/bin/pi-rpc-runtime-supervise \
       --add-flags $out/libexec/agentbox-pi-rpc-runtime/supervise.sh \
