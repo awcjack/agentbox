@@ -230,6 +230,10 @@ test("managed config is disabled by default and rejects malformed enable/configu
     for (const value of [min - 1, max + 1, min + 0.5, "1000", undefined]) assert.throws(() => parseBrowserConfig({ browser: { ...config(), [key]: value } }))
     for (const value of [min, max]) assert.equal((parseBrowserConfig({ browser: { ...config(), [key]: value } }) as any)[key], value)
   }
+  assert.equal(parseBrowserConfig({ browser: config({ idleTimeoutMs: 0 }) }).idleTimeoutMs, 0)
+  for (const value of [-1, 1, 0.5, "0", false, null]) {
+    assert.throws(() => parseBrowserConfig({ browser: { ...config(), idleTimeoutMs: value } }), /Invalid browser idleTimeoutMs/)
+  }
   const domains = ["example.com", "*.example.org"]
   const parsed = parseBrowserConfig({ browser: config({ allowedDomains: domains }) })
   domains.push("other.com")
@@ -279,6 +283,17 @@ test("initialization/status are lazy, private and metadata exposes no runtime pa
   assert.deepEqual(session.delegationEnvironment(), { PI_BROWSER_ROOT: session.root })
   await session.shutdown()
   assert.equal(fake.calls.length, 0)
+  await assert.rejects(fs.stat(session.root), { code: "ENOENT" })
+})
+
+test("disabled idle cleanup passes zero to the daemon and still closes on shutdown", async t => {
+  const { session, fake } = await setup(t, { idleTimeoutMs: 0 })
+  const browserConfig = JSON.parse(await fs.readFile(join(session.root, "config.json"), "utf8"))
+  assert.equal(browserConfig.idleTimeout, "0")
+  await session.execute({ action: "open", url: "https://example.com" })
+  await session.shutdown()
+  assert(fake.calls.some(call => call.command[0] === "close"))
+  for (const call of fake.calls) assert.equal(call.options.env.AGENT_BROWSER_IDLE_TIMEOUT_MS, "0")
   await assert.rejects(fs.stat(session.root), { code: "ENOENT" })
 })
 

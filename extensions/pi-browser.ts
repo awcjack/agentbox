@@ -67,6 +67,7 @@ export function parseBrowserConfig(value: unknown): BrowserConfig {
     throw new Error("Invalid managed browser configuration")
   }
   for (const [key, min, max] of [["maxOutputChars", 1000, 50000], ["commandTimeoutMs", 1000, 120000], ["idleTimeoutMs", 10000, 3600000]] as const) {
+    if (key === "idleTimeoutMs" && b[key] === 0) continue // Native daemon: 0 disables expiry.
     if (!Number.isInteger(b[key]) || b[key] < min || b[key] > max) throw new Error(`Invalid browser ${key}`)
   }
   return { enable: true, delegation: b.delegation, allowedDomains: [...b.allowedDomains], maxOutputChars: b.maxOutputChars, commandTimeoutMs: b.commandTimeoutMs, idleTimeoutMs: b.idleTimeoutMs,
@@ -892,7 +893,9 @@ export class BrowserSession {
       const info = await this.cli("owner", ["session", "info"], undefined, [], 2500)
       if (info.active) await this.cli("owner", ["close"], undefined, [], 2500)
     }
-    if (closed.some(r => r.status === "rejected")) throw new Error("Browser cleanup incomplete; idle timeout will reclaim remaining daemons")
+    if (closed.some(r => r.status === "rejected")) throw new Error(this.config.idleTimeoutMs === 0
+      ? "Browser cleanup incomplete; idle cleanup is disabled"
+      : "Browser cleanup incomplete; idle timeout will reclaim remaining daemons")
     await fs.rm(this.root, { recursive: true, force: true })
   }
 }

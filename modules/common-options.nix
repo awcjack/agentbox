@@ -270,9 +270,14 @@ in
         };
 
         idleTimeoutMs = lib.mkOption {
-          type = lib.types.ints.between 10000 3600000;
+          type = lib.types.addCheck lib.types.int (ms: ms == 0 || (ms >= 10000 && ms <= 3600000));
           default = 1800000;
-          description = "Idle cleanup timeout per managed browser daemon in milliseconds. Activity in one named identity does not keep other identities alive.";
+          description = ''
+            Idle timeout per managed browser daemon in milliseconds, including for Pi RPC.
+            Use 0 to disable daemon idle cleanup, or 10000–3600000 to set a timeout.
+            Activity in one named identity does not keep other identities alive.
+            This does not change Pi RPC session idle cleanup.
+          '';
         };
 
         shmSize = lib.mkOption {

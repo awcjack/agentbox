@@ -8,7 +8,7 @@ import { BrowserSession, browserArgs } from "../extensions/pi-browser.ts"
 
 const executable = process.argv[2]
 assert(executable?.startsWith("/"), "Pass the packaged agent-browser executable")
-const session = new BrowserSession({ enable: true, delegation: "isolated", allowedDomains: [], maxOutputChars: 16000, commandTimeoutMs: 3000, idleTimeoutMs: 10000 }, "native-protocol-check", executable, "/nonexistent-agentbox-test-chromium")
+const session = new BrowserSession({ enable: true, delegation: "isolated", allowedDomains: [], maxOutputChars: 16000, commandTimeoutMs: 3000, idleTimeoutMs: 0 }, "native-protocol-check", executable, "/nonexistent-agentbox-test-chromium")
 await session.initialize()
 const env = { HOME: join(session.root, "home"), TMPDIR: join(session.root, "tmp"), PATH: "/bin:/usr/bin", AGENT_BROWSER_SOCKET_DIR: join(session.root, "sockets"), AGENT_BROWSER_NO_STREAM: "1", AGENT_BROWSER_NO_VERSION_CHECK: "1" }
 async function invoke(args: string[]) {

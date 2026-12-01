@@ -183,6 +183,13 @@ let
           }
         ];
       };
+      withoutBrowserIdleCleanup = evaluate platform {
+        settings.browser = {
+          enable = true;
+          idleTimeoutMs = 0;
+        };
+        settings.piRpcApi.enable = true;
+      };
       both = evaluate platform {
         settings.browser = {
           enable = true;
@@ -293,6 +300,13 @@ let
       runtimeDefaults = (runtime off).browser == defaults;
       runtimeEnabled = (runtime on).browser == defaults // { enable = true; };
       runtimeCustom = (runtime custom).browser == customBrowser;
+      runtimeDisablesOnlyBrowserIdleCleanup =
+        let
+          config = runtime withoutBrowserIdleCleanup;
+        in
+        config.browser.enable
+        && config.browser.idleTimeoutMs == 0
+        && config.piRpcApi.limits.idleTimeoutMs == 1800000;
       decisionsNoImplicitCredentialForwarding =
         (runtime rpcOnly).piRpcApi.profiles.default.envReferences == { };
       decisionsEnabledNoImplicitCredentialForwarding =
@@ -371,7 +385,13 @@ let
       rejectsOutputHigh = rejected { maxOutputChars = 50001; };
       rejectsCommandLow = rejected { commandTimeoutMs = 999; };
       rejectsCommandHigh = rejected { commandTimeoutMs = 120001; };
-      rejectsIdleLow = rejected { idleTimeoutMs = 9999; };
+      rejectsIdleLow = lib.all (ms: rejected { idleTimeoutMs = ms; }) [
+        (-1)
+        1
+        9999
+        0.0
+        "0"
+      ];
       rejectsIdleHigh = rejected { idleTimeoutMs = 3600001; };
       rejectsShm = rejected { shmSize = "1g --ipc=host"; };
     }
