@@ -994,6 +994,14 @@ export function createPiBrowserExtension(deps: { env?: NodeJS.ProcessEnv; readCo
         const raw = deps.readConfig ? await deps.readConfig() : await jsonFile(env.PI_AGENTBOX_RUNTIME_CONFIG || CONFIG, 1024 * 1024)
         const config = parseBrowserConfig(raw)
         if (!config.enable) return
+        // The RPC supervisor snapshots this preference at spawn. Its workflow children
+        // inherit it so their config still matches their parent's delegated root.
+        const idleOverride = env.PI_RPC_BROWSER_IDLE_TIMEOUT_MS
+        if ((env.PI_BROWSER_RPC_FD === "3" || (env.PI_WORKFLOW_CHILD === "1" && env.PI_BROWSER_ROOT))
+          && typeof idleOverride === "string" && /^(0|[1-9][0-9]{4,6})$/.test(idleOverride)) {
+          const ms = Number(idleOverride)
+          if (ms <= 3600000) config.idleTimeoutMs = ms
+        }
         const next = new BrowserSession(config, ctx.sessionManager.getSessionId(), env.PI_BROWSER_EXECUTABLE ?? "", env.PI_BROWSER_CHROMIUM ?? "", deps.runner, deps.lock)
         await next.initialize(env.PI_WORKFLOW_CHILD === "1" ? env.PI_BROWSER_ROOT : undefined)
         if (next.delegated && typeof env.PI_BROWSER_TASK_ID === "string" && env.PI_BROWSER_TASK_ID.length <= 256) next.taskId = env.PI_BROWSER_TASK_ID

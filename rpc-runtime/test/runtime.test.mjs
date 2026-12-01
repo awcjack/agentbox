@@ -264,6 +264,7 @@ async function fixture(t, customConfig = config(), options = {}) {
     signalProcessGroup: options.signalProcessGroup,
     diagnostics: options.diagnostics,
     defaultsStore: options.defaultsStore,
+    browserSettingsPath: options.browserSettingsPath,
   });
   const address = await runtime.listen();
   const baseUrl = `http://127.0.0.1:${address.port}`;
@@ -2529,6 +2530,87 @@ const BROWSER_SCOPES = [...ALL_SCOPES, "browser:read", "browser:control"];
 function browserConfig(overrides = {}, enabled = true) {
   return { ...config({ auth: { tokens: [{ sha256: TOKEN_HASH, scopes: BROWSER_SCOPES }] }, ...overrides }), browser: { enable: enabled } };
 }
+test("browser settings persist across supervisor restart and apply only to new RPC children", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "pi-browser-settings-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const browserSettingsPath = join(root, "browser.json");
+  const cfg = browserConfig({
+    auth: { tokens: [{ sha256: TOKEN_HASH, scopes: [...BROWSER_SCOPES, "browser:settings"] }] },
+    profiles: { default: { cwd: "/workspace", sessionDir: "/sessions", env: { PI_RPC_BROWSER_IDLE_TIMEOUT_MS: "0" } } },
+  });
+  cfg.browser.idleTimeoutMs = 60_000;
+  const path = "/v1/browser/settings";
+  const first = await fixture(t, cfg, { browserSettingsPath });
+  const get = (fixture) => request(fixture.baseUrl, path);
+  const put = (fixture, idleTimeoutMs) => request(fixture.baseUrl, path, { method: "PUT", body: { idleTimeoutMs } });
+  assert.deepEqual((await get(first)).body, { idleTimeoutMs: null, managedIdleTimeoutMs: 60_000, canWrite: true });
+  await createSession(first.baseUrl);
+  assert.equal(first.spawns[0].options.env.PI_RPC_BROWSER_IDLE_TIMEOUT_MS, undefined, "profiles cannot set the supervisor preference");
+  assert.equal((await put(first, 1_234_567)).body.idleTimeoutMs, 1_234_567);
+  await createSession(first.baseUrl);
+  assert.equal(first.spawns[1].options.env.PI_RPC_BROWSER_IDLE_TIMEOUT_MS, "1234567");
+  assert.equal(first.spawns[0].options.env.PI_RPC_BROWSER_IDLE_TIMEOUT_MS, undefined);
+  assert.equal((await put(first, 0)).body.idleTimeoutMs, 0);
+  assert.equal((await stat(browserSettingsPath)).mode & 0o777, 0o600);
+  assert.deepEqual(JSON.parse(await readFile(browserSettingsPath, "utf8")), { idleTimeoutMs: 0 });
+  await first.runtime.close();
+
+  const second = await fixture(t, cfg, { browserSettingsPath });
+  assert.equal((await get(second)).body.idleTimeoutMs, 0);
+  await createSession(second.baseUrl);
+  assert.equal(second.spawns[0].options.env.PI_RPC_BROWSER_IDLE_TIMEOUT_MS, "0");
+  assert.equal((await put(second, null)).body.idleTimeoutMs, null);
+  await createSession(second.baseUrl);
+  assert.equal(second.spawns[1].options.env.PI_RPC_BROWSER_IDLE_TIMEOUT_MS, undefined);
+  assert.deepEqual(JSON.parse(await readFile(browserSettingsPath, "utf8")), { idleTimeoutMs: null });
+  assert.equal(second.runtime.config.limits.idleTimeoutMs, 10_000, "Pi session cleanup remains independent");
+});
+
+test("browser settings authorize writes separately and reject malformed requests", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "pi-browser-settings-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const browserSettingsPath = join(root, "browser.json");
+  const digest = (token) => createHash("sha256").update(token).digest("hex");
+  const f = await fixture(t, browserConfig({ auth: { tokens: [
+    { sha256: TOKEN_HASH, scopes: ["*"] },
+    { sha256: digest("viewer"), scopes: BROWSER_SCOPES },
+    { sha256: digest("chat"), scopes: ALL_SCOPES },
+  ] } }), { browserSettingsPath });
+  const path = "/v1/browser/settings", body = { idleTimeoutMs: 0 };
+  assert.equal((await request(f.baseUrl, path, { auth: false })).response.status, 401);
+  assert.equal((await request(f.baseUrl, path, { token: "chat" })).response.status, 403);
+  assert.deepEqual((await request(f.baseUrl, path, { token: "viewer" })).body,
+    { idleTimeoutMs: null, managedIdleTimeoutMs: 1_800_000, canWrite: false });
+  assert.equal((await request(f.baseUrl, path, { token: "viewer", method: "PUT", body })).response.status, 403);
+  assert.equal((await request(f.baseUrl, path, { method: "PUT", body, headers: { Origin: "https://other.example" } })).response.status, 403);
+  for (const bad of [-1, 1, 9999, 10000.5, 3600001, "0", false, {}, [], { extra: true }]) {
+    assert.equal((await request(f.baseUrl, path, { method: "PUT", body: { idleTimeoutMs: bad } })).response.status, 400);
+  }
+  assert.equal((await request(f.baseUrl, path, { method: "PUT", body: { ...body, profile: "default" } })).response.status, 400);
+  assert.equal((await request(f.baseUrl, path, { method: "PUT", body: { idleTimeoutMs: "0".repeat(256) } })).response.status, 413);
+  await assert.rejects(stat(browserSettingsPath), { code: "ENOENT" });
+  assert.equal((await request(f.baseUrl, path, { method: "PUT", body })).response.status, 200);
+  const disabled = await fixture(t, browserConfig({ auth: { tokens: [{ sha256: TOKEN_HASH, scopes: ["*"] }] } }, false), { browserSettingsPath });
+  assert.equal((await request(disabled.baseUrl, path)).body.error.code, "browser_disabled");
+  assert.equal((await request(disabled.baseUrl, path, { method: "PUT", body })).response.status, 404);
+  await createSession(disabled.baseUrl);
+  assert.equal(disabled.spawns[0].options.env.PI_RPC_BROWSER_IDLE_TIMEOUT_MS, undefined);
+});
+
+test("failed browser settings writes leave the preference unchanged and can be retried", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "pi-browser-settings-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const dir = join(root, "state"), browserSettingsPath = join(dir, "browser.json");
+  const f = await fixture(t, browserConfig({ auth: { tokens: [{ sha256: TOKEN_HASH, scopes: ["*"] }] } }), { browserSettingsPath });
+  const path = "/v1/browser/settings";
+  const put = (idleTimeoutMs) => request(f.baseUrl, path, { method: "PUT", body: { idleTimeoutMs } });
+  await writeFile(dir, "not a directory");
+  assert.equal((await put(0)).body.error.code, "browser_settings_unavailable");
+  assert.equal((await request(f.baseUrl, path)).body.idleTimeoutMs, null);
+  await rm(dir);
+  assert.equal((await put(0)).body.idleTimeoutMs, 0);
+});
+
 const browserBase = (nativeSessionId) => ({ version: 1, nativeSessionId, browserSessionId: "browser-incarnation" });
 const browserStatus = (nativeSessionId) => ({ ...browserBase(nativeSessionId), available: true, ready: false, ownership: "tab",
   capabilities: { liveView: true, takeover: true }, control: { mode: "agent" } });

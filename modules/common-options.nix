@@ -1772,6 +1772,7 @@ in
                         "sessions:read"
                         "browser:read"
                         "browser:control"
+                        "browser:settings"
                         "sessions:write"
                         "sessions:delete"
                       ]

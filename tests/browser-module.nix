@@ -179,6 +179,7 @@ let
               "sessions:write"
               "browser:read"
               "browser:control"
+              "browser:settings"
             ];
           }
         ];
@@ -326,6 +327,7 @@ let
           "sessions:write"
           "browser:read"
           "browser:control"
+          "browser:settings"
         ];
       runtimeOtherFields =
         (runtime custom).version == 1

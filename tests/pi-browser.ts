@@ -753,6 +753,22 @@ test("extension only accepts parent root delegation in workflow children", async
   await failed.stop()
 })
 
+test("RPC timeout override applies to the browser family, not standalone Pi", async t => {
+  const idleOverride = { PI_RPC_BROWSER_IDLE_TIMEOUT_MS: "0" }
+  const [stream] = duplexPair()
+  const main = harness(undefined, undefined, { PI_BROWSER_RPC_FD: "3", ...idleOverride }, stream)
+  const standalone = harness(undefined, undefined, idleOverride)
+  let child: ReturnType<typeof harness> | undefined
+  t.after(async () => { await child?.stop(); await main.stop(); await standalone.stop() })
+  await main.start("rpc-main")
+  await standalone.start("standalone")
+  child = harness(main.fake, undefined, { PI_WORKFLOW_CHILD: "1", ...main.root(), ...idleOverride })
+  await child.start("rpc-child")
+  for (const browser of [main, child, standalone]) await browser.execute({ action: "open", url: "https://example.com" })
+  for (const call of main.fake.calls) assert.equal(call.options.env.AGENT_BROWSER_IDLE_TIMEOUT_MS, "0")
+  for (const call of standalone.fake.calls) assert.equal(call.options.env.AGENT_BROWSER_IDLE_TIMEOUT_MS, "10000")
+})
+
 test("extension session replacement cleans up old native resources and shutdown revokes tool/delegation", async t => {
   const h = harness()
   t.after(() => h.stop())

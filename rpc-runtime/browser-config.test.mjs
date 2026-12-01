@@ -20,10 +20,14 @@ test("RPC tolerates extension-owned browser config and grants the bridge only on
     { enable: false },
     { enable: true, decisions: { enable: true, apiKeyEnv: "OPENAI_API_KEY", timeoutMs: 10000, maxSteps: 8, minConfidence: 0.85 } },
     { enable: true, delegation: "tabs", allowedDomains: [], maxOutputChars: 16000, commandTimeoutMs: 30000, idleTimeoutMs: 300000 },
-    { enable: true, delegation: "isolated", allowedDomains: ["example.test"] },
+    { enable: true, delegation: "isolated", allowedDomains: ["example.test"], idleTimeoutMs: 0 },
     null, // Browser validation is deliberately owned by the extension.
     { enable: "true" }, {},
-  ]) assert.deepEqual(normalizeConfig({ ...base, browser }), { ...expected, browserEnabled: browser?.enable === true });
+  ]) assert.deepEqual(normalizeConfig({ ...base, browser }), {
+    ...expected,
+    browserEnabled: browser?.enable === true,
+    managedBrowserIdleTimeoutMs: browser?.idleTimeoutMs ?? 1_800_000,
+  });
 });
 
 test("Decisions key stays out of RPC child environment without an explicit profile reference", () => {

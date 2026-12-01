@@ -1,9 +1,9 @@
 import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
 import { EventEmitter } from "node:events";
-import { constants, mkdirSync, readdirSync, readFileSync, realpathSync } from "node:fs";
-import { mkdir, mkdtemp, writeFile, rm, stat, open, opendir, realpath } from "node:fs/promises";
+import { closeSync, constants, fstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync } from "node:fs";
+import { mkdir, mkdtemp, writeFile, rename, rm, stat, open, opendir, realpath } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { createServer } from "node:http";
 import { normalize as normalizePath } from "node:path";
 import { normalizeSessionFolder, sessionFolderDirectory, writeSessionFolder, listSessionFolders, deleteSessionFolder, sessionFolderMatches, archiveHistory, listHistory, moveHistorySession, resolveHistorySession, rebaseHistorySession, createConversationHistory, ConversationHistoryError, conversationBranch, conversationDraft, NATIVE_SESSION_ID_RE } from "./history.mjs";
@@ -248,6 +248,7 @@ const SCOPES = new Set([
   "sessions:delete",
   "browser:read",
   "browser:control",
+  "browser:settings",
 ]);
 
 const DIALOG_METHODS = new Set(["confirm", "editor", "input", "select"]);
@@ -726,6 +727,7 @@ export function normalizeConfig(runtimeConfig, environment = process.env, depend
     executable,
     sandbox,
     browserEnabled: root.browser?.enable === true,
+    managedBrowserIdleTimeoutMs: validBrowserIdleTimeout(root.browser?.idleTimeoutMs) ? root.browser.idleTimeoutMs : 1_800_000,
     tokens,
     profiles,
     discoveredProfiles,
@@ -845,7 +847,7 @@ function safeWrite(stream, object) {
 }
 
 class Session extends EventEmitter {
-  constructor({ id, profileName, profile, resume, resumePath, name, folder, config, postBroker, defaultsStore, spawnProcess, signalProcessGroup, now, uuid, diagnose }) {
+  constructor({ id, profileName, profile, resume, resumePath, name, folder, config, browserIdleTimeoutMs, postBroker, defaultsStore, spawnProcess, signalProcessGroup, now, uuid, diagnose }) {
     super();
     this.id = id;
     this.profileName = profileName;
@@ -902,10 +904,14 @@ class Session extends EventEmitter {
     const launch = buildSandboxLaunch({ sandbox: config.sandbox, profile, executable: config.executable, args, browserRpcFd, postRpcFd, defaultsRpcFd });
     const env = { ...SAFE_CHILD_ENV, ...profile.env };
     delete env.PI_BROWSER_RPC_FD;
+    delete env.PI_RPC_BROWSER_IDLE_TIMEOUT_MS;
     delete env.PI_POST_BROKER_FD;
     delete env.PI_POST_BROKER_SOCKET;
     delete env.PI_DEFAULTS_RPC_FD;
-    if (browserRpcFd === 3) env.PI_BROWSER_RPC_FD = "3";
+    if (browserRpcFd === 3) {
+      env.PI_BROWSER_RPC_FD = "3";
+      if (browserIdleTimeoutMs !== null) env.PI_RPC_BROWSER_IDLE_TIMEOUT_MS = String(browserIdleTimeoutMs);
+    }
     if (postRpcFd === 5) env.PI_POST_BROKER_FD = "5";
     if (defaultsRpcFd === 6) env.PI_DEFAULTS_RPC_FD = "6";
     this.child = spawnProcess(launch.executable, launch.args, {
@@ -1454,6 +1460,42 @@ const browserId = (value) => typeof value === "string" && /^[A-Za-z0-9_-]{1,128}
 const browserIdentity = (value) => typeof value === "string" && /^[a-z][a-z0-9_-]{0,31}$/.test(value);
 const browserRef = (value) => typeof value === "string" && /^@e[1-9][0-9]{0,8}$/.test(value);
 const browserTime = (value) => Number.isSafeInteger(value) && value >= 0;
+const validBrowserIdleTimeout = (ms) => Number.isInteger(ms) && (ms === 0 || (ms >= 10_000 && ms <= 3_600_000));
+const validBrowserSettings = (body) => browserObject(body) && Object.keys(body).length === 1 && Object.hasOwn(body, "idleTimeoutMs")
+  && (body.idleTimeoutMs === null || validBrowserIdleTimeout(body.idleTimeoutMs));
+
+function loadBrowserIdleTimeout(path) {
+  let fd;
+  try {
+    fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    if (!fstatSync(fd).isFile()) throw new Error("not a regular file");
+    const buffer = Buffer.alloc(129);
+    const size = readSync(fd, buffer);
+    if (size === buffer.length) throw new Error("settings file too large");
+    const body = JSON.parse(buffer.toString("utf8", 0, size));
+    if (!validBrowserSettings(body)) throw new Error("invalid browser settings");
+    return body.idleTimeoutMs;
+  } catch (error) {
+    if (error.code !== "ENOENT") process.stderr.write("pi-rpc-runtime: invalid or unreadable browser settings; using managed default\n");
+    return null;
+  } finally {
+    if (fd !== undefined) closeSync(fd);
+  }
+}
+
+async function storeBrowserIdleTimeout(path, idleTimeoutMs) {
+  const dir = dirname(path);
+  await mkdir(dir, { recursive: true, mode: 0o700 });
+  const temp = await mkdtemp(join(dir, ".rpc-browser-"));
+  try {
+    const file = join(temp, "settings.json");
+    await writeFile(file, JSON.stringify({ idleTimeoutMs }) + "\n", { mode: 0o600, flag: "wx" });
+    await rename(file, path);
+  } finally {
+    await rm(temp, { recursive: true, force: true }).catch(() => {});
+  }
+}
+
 function browserRequest(body) {
   const invalid = () => { throw new HttpError(400, "invalid_browser_request", "Invalid browser request"); };
   if (!browserObject(body) || !["acquire", "renew", "release", "input"].includes(body.operation) || !browserId(body.browserSessionId)) invalid();
@@ -1609,6 +1651,9 @@ export function createRuntime(runtimeConfig, dependencies = {}) {
   const preparing = new Set();
   let shuttingDown = false;
   let closePromise = null;
+  const browserSettingsPath = dependencies.browserSettingsPath ?? join(homedir(), ".pi", "agentbox-rpc-browser.json");
+  let browserIdleTimeoutMs = config.browserEnabled ? loadBrowserIdleTimeout(browserSettingsPath) : null;
+  let browserSettingsWrites = Promise.resolve();
 
   const server = createServer(async (request, response) => {
     securityHeaders(response);
@@ -1650,6 +1695,27 @@ export function createRuntime(runtimeConfig, dependencies = {}) {
         try { config.refreshProfiles?.(); }
         catch { throw new HttpError(503, "profile_discovery_failed", "Project discovery failed. Existing projects remain available; retry Refresh after checking the workspace and discovery limit."); }
         return json(response, 200, { profiles: [...config.profiles.keys()] });
+      }
+      if (url.pathname === "/v1/browser/settings") {
+        const token = authenticate(request, config, "browser:read");
+        if (!config.browserEnabled) throw new HttpError(404, "browser_disabled", "Managed browser support is disabled.");
+        const canWrite = token.scopes.has("*") || token.scopes.has("browser:settings");
+        const settings = () => ({ idleTimeoutMs: browserIdleTimeoutMs, managedIdleTimeoutMs: config.managedBrowserIdleTimeoutMs, canWrite });
+        if (request.method === "GET") return json(response, 200, settings());
+        if (request.method !== "PUT") throw new HttpError(405, "method_not_allowed", "method not allowed");
+        if (!canWrite) throw new HttpError(403, "insufficient_scope", "scope browser:settings is required");
+        const body = await readJson(request, 128);
+        if (!validBrowserSettings(body)) {
+          throw new HttpError(400, "invalid_browser_settings", "idleTimeoutMs must be null, 0, or an integer from 10000 to 3600000.");
+        }
+        const update = browserSettingsWrites.then(async () => {
+          await storeBrowserIdleTimeout(browserSettingsPath, body.idleTimeoutMs);
+          browserIdleTimeoutMs = body.idleTimeoutMs;
+        });
+        browserSettingsWrites = update.catch(() => {});
+        try { await update; }
+        catch { throw new HttpError(503, "browser_settings_unavailable", "Could not save browser settings on the server."); }
+        return json(response, 200, settings());
       }
       if (url.pathname === "/v1/folders" && request.method === "GET") {
         authenticate(request, config, "profiles:read");
@@ -1887,7 +1953,7 @@ export function createRuntime(runtimeConfig, dependencies = {}) {
             }
           }
           if (shuttingDown) throw new HttpError(503, "shutting_down", "runtime is shutting down");
-          session = new Session({ id, profileName: body.profile, profile, resume: body.resume, resumePath, name: body.name, folder, config, postBroker, defaultsStore, spawnProcess, signalProcessGroup, now, uuid, diagnose });
+          session = new Session({ id, profileName: body.profile, profile, resume: body.resume, resumePath, name: body.name, folder, config, browserIdleTimeoutMs, postBroker, defaultsStore, spawnProcess, signalProcessGroup, now, uuid, diagnose });
           if (saved?.selection) {
             session.conversationLocked = true;
             preparing.add(session);
@@ -2113,7 +2179,7 @@ export function createRuntime(runtimeConfig, dependencies = {}) {
           if (shuttingDown) throw new HttpError(503, "shutting_down", "runtime is shutting down");
           try {
             child = new Session({ id: body.action === "fork" ? uuid() : session.id, profileName: session.profileName, profile: session.profile,
-              resume: nativeId, resumePath: path, config, postBroker, defaultsStore, spawnProcess, signalProcessGroup, now, uuid, diagnose });
+              resume: nativeId, resumePath: path, config, browserIdleTimeoutMs, postBroker, defaultsStore, spawnProcess, signalProcessGroup, now, uuid, diagnose });
           } catch { throw new HttpError(502, "spawn_failed", "failed to start conversation child; source is unchanged"); }
           child.conversationLocked = true;
           preparing.add(child);
