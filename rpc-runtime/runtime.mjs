@@ -13,6 +13,10 @@ import { buildSandboxLaunch } from "./sandbox.mjs";
 import { DownloadError, readWorkspaceDownload } from "./downloads.mjs";
 import { createBrowserClient } from "./browser-channel.mjs";
 import { createPostBroker } from "./post-broker.mjs";
+import { pathToFileURL } from "node:url";
+import { createFileDefaultsStore, projectDefaults } from "./defaults-store.mjs";
+import { serveDefaultsChannel } from "./defaults-channel.mjs";
+import { createDefaultsAuthority } from "./defaults-authority.mjs";
 import { discoverOrphanSessionDirs, discoverWorkspaceProfiles, PROFILE_NAME_RE } from "./discover-profiles.mjs";
 import { messageTitle } from "./web/session-title.mjs";
 
@@ -841,7 +845,7 @@ function safeWrite(stream, object) {
 }
 
 class Session extends EventEmitter {
-  constructor({ id, profileName, profile, resume, resumePath, name, folder, config, postBroker, spawnProcess, signalProcessGroup, now, uuid, diagnose }) {
+  constructor({ id, profileName, profile, resume, resumePath, name, folder, config, postBroker, defaultsStore, spawnProcess, signalProcessGroup, now, uuid, diagnose }) {
     super();
     this.id = id;
     this.profileName = profileName;
@@ -890,21 +894,25 @@ class Session extends EventEmitter {
     if (config.sandbox.enable) mkdirSync(profile.sessionDir, { recursive: true, mode: 0o700 });
     const browserRpcFd = config.browserEnabled ? 3 : undefined;
     const postRpcFd = postBroker ? 5 : undefined;
+    const defaultsRpcFd = config.sandbox.enable ? 6 : undefined;
+    this.defaultsAuthority = defaultsRpcFd === 6 ? createDefaultsAuthority({ now }) : null;
     // Child RPC output is untrusted: get_state may update display state, but it
     // must never change the identity authorized for the messaging channel.
     const postSessionId = resume ?? id;
-    const launch = buildSandboxLaunch({ sandbox: config.sandbox, profile, executable: config.executable, args, browserRpcFd, postRpcFd });
+    const launch = buildSandboxLaunch({ sandbox: config.sandbox, profile, executable: config.executable, args, browserRpcFd, postRpcFd, defaultsRpcFd });
     const env = { ...SAFE_CHILD_ENV, ...profile.env };
     delete env.PI_BROWSER_RPC_FD;
     delete env.PI_POST_BROKER_FD;
     delete env.PI_POST_BROKER_SOCKET;
+    delete env.PI_DEFAULTS_RPC_FD;
     if (browserRpcFd === 3) env.PI_BROWSER_RPC_FD = "3";
     if (postRpcFd === 5) env.PI_POST_BROKER_FD = "5";
+    if (defaultsRpcFd === 6) env.PI_DEFAULTS_RPC_FD = "6";
     this.child = spawnProcess(launch.executable, launch.args, {
       cwd: profile.cwd,
       env,
-      stdio: postRpcFd === 5
-        ? ["pipe", "pipe", "pipe", browserRpcFd === 3 ? "pipe" : "ignore", launch.argumentData ? "pipe" : "ignore", "pipe"]
+      stdio: defaultsRpcFd === 6
+        ? ["pipe", "pipe", "pipe", browserRpcFd === 3 ? "pipe" : "ignore", launch.argumentData ? "pipe" : "ignore", postRpcFd === 5 ? "pipe" : "ignore", "pipe"]
         : launch.argumentData
           ? ["pipe", "pipe", "pipe", browserRpcFd === 3 ? "pipe" : "ignore", "pipe"]
           : browserRpcFd === 3 ? ["pipe", "pipe", "pipe", "pipe"] : ["pipe", "pipe", "pipe"],
@@ -926,6 +934,25 @@ class Session extends EventEmitter {
         name: this.previewName ?? this.name ?? undefined,
         live: this.exit === null && !this.stopping && this.status !== "failed",
       }));
+    }
+
+    if (defaultsRpcFd === 6) {
+      if (!this.child.stdio?.[6]) {
+        this.child.kill("SIGKILL");
+        throw new Error("Pi defaults bridge is unavailable");
+      }
+      this.defaultsChannel = serveDefaultsChannel(this.child.stdio[6], async ({ operation, args }) => {
+        if (this.status !== "running" || (operation !== "read" && this.conversationLocked)) throw new Error("Defaults unavailable");
+        const store = await defaultsStore();
+        if (this.status !== "running" || this.child.stdio[6].destroyed || (operation !== "read" && this.conversationLocked)) throw new Error("Defaults unavailable");
+        if (operation !== "read") {
+          // SDK initialization may have yielded while the user cancelled or
+          // replaced the command. Consume its still-live grant only at commit.
+          this.defaultsAuthority.consume(operation, args);
+          await store[operation](...args);
+        }
+        return projectDefaults(store.read());
+      });
     }
 
     this.child.stderr.on("data", (chunk) => {
@@ -1122,6 +1149,7 @@ class Session extends EventEmitter {
         this.publish({ type: "supervisor", event: "extension_ui_expired", id });
       }
     }
+    if (record.type === "extension_ui_request") record = this.defaultsAuthority?.prepareUi(record) ?? record;
     // Snapshot responses already travel over HTTP. Replaying them over SSE
     // doubles transcripts and can evict the cursor used to request the snapshot.
     if (record.type !== "response" || !READ_COMMANDS.has(record.command)) this.publish(record);
@@ -1157,6 +1185,7 @@ class Session extends EventEmitter {
     }
     this.pending.delete(key);
     clearTimeout(pending.timer);
+    if (pending.command === "prompt" && record.success !== true) this.defaultsAuthority?.clear();
     const response = { ...record };
     if (pending.generated) delete response.id;
     pending.resolve(response);
@@ -1165,6 +1194,8 @@ class Session extends EventEmitter {
   protocolFailure(error) {
     if (this.status === "exited") return;
     this.browserChannel?.close();
+    this.defaultsChannel?.close();
+    this.defaultsAuthority?.clear();
     this.detachPost?.();
     this.status = "failed";
     this.diagnose("protocol_error", { hadError: true });
@@ -1185,6 +1216,8 @@ class Session extends EventEmitter {
   onExit(code, signal, error) {
     if (this.exit) return;
     this.browserChannel?.close();
+    this.defaultsChannel?.close();
+    this.defaultsAuthority?.clear();
     this.detachPost?.();
     this.status = this.status === "failed" || error || (code !== 0 && code !== null) ? "failed" : "exited";
     this.exit = { code, signal, error: error?.message ?? null };
@@ -1234,10 +1267,13 @@ class Session extends EventEmitter {
     if (["abort", "abort_retry", "set_auto_retry"].includes(command.type)) {
       this.diagnose("command_requested", { command: command.type, enabled: command.enabled });
     }
+    if (command.type === "prompt") this.defaultsAuthority?.command(command.message);
+    else if (!READ_COMMANDS.has(command.type)) this.defaultsAuthority?.clear();
     this.touch();
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         this.diagnose("command_timeout");
+        if (command.type === "prompt") this.defaultsAuthority?.clear();
         this.pending.delete(key);
         if (READ_COMMANDS.has(command.type)) this.lateReads.set(key, command.type);
         else this.uncertainWrite = true;
@@ -1248,6 +1284,7 @@ class Session extends EventEmitter {
       try {
         safeWrite(this.child.stdin, forwarded);
       } catch (error) {
+        if (command.type === "prompt") this.defaultsAuthority?.clear();
         if (!READ_COMMANDS.has(command.type)) this.uncertainWrite = true;
         clearTimeout(timer);
         this.pending.delete(key);
@@ -1281,6 +1318,7 @@ class Session extends EventEmitter {
     } else {
       throw new HttpError(400, "invalid_ui_response", `invalid response for ${request.method} dialog`);
     }
+    this.defaultsAuthority?.confirm(request, response);
     safeWrite(this.child.stdin, response);
     clearTimeout(entry.timer);
     this.pendingUi.delete(body.id);
@@ -1327,6 +1365,8 @@ class Session extends EventEmitter {
       if (this.exit) return resolve();
       this.status = "stopping";
       this.browserChannel?.close();
+      this.defaultsChannel?.close();
+      this.defaultsAuthority?.clear();
       try {
         safeWrite(this.child.stdin, { type: "abort" });
         this.child.stdin.end();
@@ -1550,6 +1590,17 @@ export function createRuntime(runtimeConfig, dependencies = {}) {
     root: dependencies.postRoot ?? process.env.PI_POST_DIR ?? join(homedir(), ".pi", "agent", "post"),
     profiles: config.profiles, now,
   }) : null;
+  let sharedDefaultsStore;
+  const defaultsStore = async () => {
+    if (!sharedDefaultsStore) {
+      sharedDefaultsStore = dependencies.defaultsStore ? await dependencies.defaultsStore() : await createFileDefaultsStore(process.cwd(), async () => {
+        const dir = process.env.PI_RPC_PI_PACKAGE_DIR;
+        if (typeof dir !== "string" || !dir.startsWith("/nix/store/")) throw new Error("Packaged Pi SDK is unavailable");
+        return import(pathToFileURL(join(dir, "dist/index.js")).href);
+      });
+    }
+    return sharedDefaultsStore;
+  };
   const uuid = dependencies.randomUUID ?? randomUUID;
   const signalProcessGroup = dependencies.signalProcessGroup ?? ((pid, signal) => process.kill(-pid, signal));
   const sessions = new Map();
@@ -1836,7 +1887,7 @@ export function createRuntime(runtimeConfig, dependencies = {}) {
             }
           }
           if (shuttingDown) throw new HttpError(503, "shutting_down", "runtime is shutting down");
-          session = new Session({ id, profileName: body.profile, profile, resume: body.resume, resumePath, name: body.name, folder, config, postBroker, spawnProcess, signalProcessGroup, now, uuid, diagnose });
+          session = new Session({ id, profileName: body.profile, profile, resume: body.resume, resumePath, name: body.name, folder, config, postBroker, defaultsStore, spawnProcess, signalProcessGroup, now, uuid, diagnose });
           if (saved?.selection) {
             session.conversationLocked = true;
             preparing.add(session);
@@ -2062,7 +2113,7 @@ export function createRuntime(runtimeConfig, dependencies = {}) {
           if (shuttingDown) throw new HttpError(503, "shutting_down", "runtime is shutting down");
           try {
             child = new Session({ id: body.action === "fork" ? uuid() : session.id, profileName: session.profileName, profile: session.profile,
-              resume: nativeId, resumePath: path, config, postBroker, spawnProcess, signalProcessGroup, now, uuid, diagnose });
+              resume: nativeId, resumePath: path, config, postBroker, defaultsStore, spawnProcess, signalProcessGroup, now, uuid, diagnose });
           } catch { throw new HttpError(502, "spawn_failed", "failed to start conversation child; source is unchanged"); }
           child.conversationLocked = true;
           preparing.add(child);

@@ -9,6 +9,7 @@ import { join } from "node:path";
 import { Duplex, PassThrough } from "node:stream";
 import { serveBrowserChannel } from "../browser-channel.mjs";
 import { PostClient } from "../post-client.mjs";
+import { createDefaultsClient } from "../defaults-channel.mjs";
 import test from "node:test";
 import { createRuntime, internals, normalizeConfig } from "../runtime.mjs";
 import { createDiagnosticJournal } from "../diagnostics.mjs";
@@ -246,6 +247,7 @@ async function fixture(t, customConfig = config(), options = {}) {
     const child = new FakeChild(spawnOptions.stdio[3] === "pipe");
     if (spawnOptions.stdio[4] === "pipe") child.stdio[4] = new PassThrough();
     if (spawnOptions.stdio[5] === "pipe") [child.stdio[5], child.postPeer] = browserDuplexPair();
+    if (spawnOptions.stdio[6] === "pipe") [child.stdio[6], child.defaultsPeer] = browserDuplexPair();
     if (child.browserPeer && options.browserHandler) serveBrowserChannel(child.browserPeer, options.browserHandler);
     children.push(child);
     spawns.push({ file, args, options: spawnOptions });
@@ -261,6 +263,7 @@ async function fixture(t, customConfig = config(), options = {}) {
     realpath: options.realpath ?? (() => "/nix/store/00000000000000000000000000000000-pi/bin/pi"),
     signalProcessGroup: options.signalProcessGroup,
     diagnostics: options.diagnostics,
+    defaultsStore: options.defaultsStore,
   });
   const address = await runtime.listen();
   const baseUrl = `http://127.0.0.1:${address.port}`;
@@ -690,6 +693,76 @@ test("saved global default model metadata distinguishes unknown, unset, and sele
     status(value);
     assert.equal((await metadata()).defaultModel, null);
   }
+});
+
+test("sandbox defaults persist through the supervisor, not private settings copies", { skip: process.platform !== "linux" }, async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "pi-shared-defaults-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await mkdir(join(root, "project"));
+  let settings = { defaultProvider: "old", defaultModel: "old", theme: "light" }, writes = 0;
+  const f = await fixture(t, config({ profiles: { default: { cwd: join(root, "project"), sessionDir: join(root, "sessions"), env: { PI_DEFAULTS_RPC_FD: "99" } } },
+    sandbox: { enable: true, executable: "/bin/bwrap" } }), { realpath: sandboxRealpath, defaultsStore: async () => ({
+      read: () => settings,
+      async setDefaults(provider, model, thinking, auto) {
+        writes++;
+        settings = { ...settings, defaultProvider: provider, defaultModel: model, agentboxDefaultModel: { provider, model },
+          defaultThinkingLevel: thinking, agentboxDefaultThinkingLevel: thinking, agentboxAutoDefault: auto };
+      },
+    }) });
+  const id = await createSession(f.baseUrl);
+  const client = createDefaultsClient(f.children[0].defaultsPeer);
+  t.after(() => client.close());
+  assert.equal(f.spawns[0].options.env.PI_DEFAULTS_RPC_FD, "6", "profiles cannot replace the bridge descriptor");
+  assert.deepEqual(await client.request("read"), { defaultProvider: "old", defaultModel: "old" });
+  const args = ["codex-work", "Org/Model", "high", false];
+  await assert.rejects(client.request("setDefaults", args), /unavailable/, "FD access alone grants no host writes");
+  f.children[0].stdin.on("data", async (chunk) => {
+    const command = JSON.parse(chunk.toString());
+    if (command.type !== "prompt") return;
+    await client.request("setDefaults", args);
+    f.children[0].output({ type: "response", id: command.id, command: "prompt", success: true });
+  });
+  assert.equal((await request(f.baseUrl, `/v1/sessions/${id}/rpc`, { method: "POST", body: {
+    type: "prompt", message: "/agentbox-defaults save codex-work/Org/Model high off",
+  } })).body.success, true);
+  assert.equal(writes, 1);
+  assert.equal(settings.theme, "light");
+  await assert.rejects(client.request("setDefaults", args), /unavailable/, "a grant is single-use");
+  await createSession(f.baseUrl);
+  const fresh = createDefaultsClient(f.children[1].defaultsPeer);
+  t.after(() => fresh.close());
+  const saved = await fresh.request("read");
+  assert.deepEqual(saved.agentboxDefaultModel, { provider: "codex-work", model: "Org/Model" });
+  assert.equal(saved.agentboxDefaultThinkingLevel, "high");
+  assert.equal(saved.agentboxAutoDefault, false);
+  assert.equal(saved.theme, undefined);
+});
+
+test("cancelling a defaults command during host store initialization prevents its write", { skip: process.platform !== "linux" }, async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "pi-cancel-defaults-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await mkdir(join(root, "project"));
+  let release, writes = 0;
+  const f = await fixture(t, config({ profiles: { default: { cwd: join(root, "project"), sessionDir: join(root, "sessions") } },
+    sandbox: { enable: true, executable: "/bin/bwrap" } }), { realpath: sandboxRealpath, defaultsStore: () => new Promise(resolve => {
+      release = () => resolve({ read: () => ({}), async setThinking() { writes++; } });
+    }) });
+  const id = await createSession(f.baseUrl), child = f.children[0];
+  const client = createDefaultsClient(child.defaultsPeer);
+  t.after(() => client.close());
+  child.stdin.on("data", chunk => {
+    const command = JSON.parse(chunk.toString());
+    const respond = success => child.output({ type: "response", id: command.id, command: command.type, success });
+    if (command.type === "prompt") void client.request("setThinking", ["high"]).then(() => respond(true), () => respond(false));
+    else respond(true);
+  });
+  const saving = request(f.baseUrl, `/v1/sessions/${id}/rpc`, { method: "POST", body: { type: "prompt", message: "/agentbox-defaults thinking high" } });
+  const deadline = Date.now() + 1000;
+  while (!release) { assert.ok(Date.now() < deadline); await new Promise(resolve => setTimeout(resolve, 1)); }
+  await request(f.baseUrl, `/v1/sessions/${id}/rpc`, { method: "POST", body: { type: "abort" } });
+  release();
+  assert.equal((await saving).body.success, false);
+  assert.equal(writes, 0);
 });
 
 test("auto mode changes require write scope, native identity, extension support and prompt permission", async (t) => {
@@ -2489,7 +2562,8 @@ test("sandbox browser launch keeps only the intended browser and messaging bridg
   const args = f.spawns[0].args;
   assert.equal(args.includes("--preserve-fds"), false);
   assert.equal(args[args.indexOf("pi-rpc-sandbox-bootstrap") + 4], "1");
-  assert.equal(f.spawns[0].options.stdio.length, 6);
+  assert.equal(f.spawns[0].options.stdio.length, 7);
+  assert.equal(f.spawns[0].options.env.PI_DEFAULTS_RPC_FD, "6");
   assert.equal(f.spawns[0].options.stdio[4], "ignore");
   assert.equal(f.spawns[0].options.env.PI_POST_BROKER_FD, "5");
 });

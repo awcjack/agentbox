@@ -329,6 +329,12 @@ case "$identity" in 'Sandbox Test <sandbox@example.invalid> '*) ;; *) exit 1 ;; 
   assert.equal(messaging.output[5], "messaging-bridge");
   assert.equal(messaging.output[4], "");
   assert.equal(messaging.output[6], "");
+  input.defaultsRpcFd = 6;
+  input.args = ["-peu", "-c", "printf defaults-bridge >&6; test ! -e /proc/self/fd/4; test ! -e /proc/self/fd/7"];
+  const defaults = spawnSync(...launchTuple(input), { encoding: "utf8", stdio: ["ignore", "pipe", "pipe", "pipe", "pipe", "pipe", "pipe", "pipe"] });
+  assert.equal(defaults.status, 0, defaults.stderr || defaults.error?.message);
+  assert.equal(defaults.output[6], "defaults-bridge");
+  assert.equal(defaults.output[7], "");
   assert.equal(readFileSync(join(input.profile.cwd, "written"), "utf8"), "project");
   assert.equal(readFileSync(join(input.profile.sessionDir, "written"), "utf8"), "session");
   assert.equal(readFileSync(join(readonly, "marker"), "utf8"), "unchanged");
@@ -357,7 +363,7 @@ function launchTuple(input) {
   return [launch.executable, [...args, ...launch.args.slice(split)]];
 }
 
-enabledTest("keeps only explicit fd3/browser and fd5/messaging capabilities", (t) => {
+enabledTest("keeps only explicit browser, messaging and defaults capabilities", (t) => {
   const input = fixture(t);
   const without = buildSandboxLaunch(input).args;
   assert.equal(without.includes("--preserve-fds"), false);
@@ -371,4 +377,9 @@ enabledTest("keeps only explicit fd3/browser and fd5/messaging capabilities", (t
   assert.equal(without[without.indexOf("pi-rpc-sandbox-bootstrap") + 6], "0");
   for (const fd of [0, 1, 2, 3, 4, 6, "5", [5], null]) assert.throws(() => buildSandboxLaunch({ ...input, postRpcFd: fd }), /must be 5/);
   assert.throws(() => buildSandboxLaunch({ ...input, sandbox: { enable: false }, postRpcFd: 5 }), /requires filesystem isolation/);
+  const defaults = buildSandboxLaunch({ ...input, defaultsRpcFd: 6 }).args;
+  assert.equal(defaults[defaults.indexOf("pi-rpc-sandbox-bootstrap") + 7], "1");
+  assert.equal(without[without.indexOf("pi-rpc-sandbox-bootstrap") + 7], "0");
+  for (const fd of [0, 1, 2, 3, 4, 5, 7, "6", [6], null]) assert.throws(() => buildSandboxLaunch({ ...input, defaultsRpcFd: fd }), /must be 6/);
+  assert.throws(() => buildSandboxLaunch({ ...input, sandbox: { enable: false }, defaultsRpcFd: 6 }), /requires filesystem isolation/);
 });

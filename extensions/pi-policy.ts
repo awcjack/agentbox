@@ -1,7 +1,9 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent"
 import { execFile as nodeExecFile } from "node:child_process"
 import { promises as fs } from "node:fs"
-import { pathToFileURL } from "node:url"
+import { Socket } from "node:net"
+import { createFileDefaultsStore } from "./defaults-store.mjs"
+import { createDefaultsClient, createRemoteDefaultsStore } from "./defaults-channel.mjs"
 import { basename, dirname, isAbsolute, resolve } from "node:path"
 import { APPROVAL_ENV, openApprovalClient, selectApproval } from "./pi-approval.ts"
 import { commandInspectionVariants, isSensitivePath, shellPathTokens, shellTokens } from "./path-policy.ts"
@@ -120,54 +122,20 @@ export async function createAgentboxDefaultsStore(
   cwd: string,
   loadSdk = () => import("@earendil-works/pi-coding-agent"),
 ): Promise<AgentboxDefaultsStore> {
-  const sdk = await loadSdk()
-  // Pi 0.84 has no public arbitrary-key setter or FileSettingsStorage export.
-  // Reuse its storage implementation (and same proper-lockfile lock), not a
-  // second unlocked read/write path. Keep this compatibility seam tested.
-  const { FileSettingsStorage } = await import(pathToFileURL(resolve(sdk.getPackageDir(), "dist/core/settings-manager.js")).href)
-  const storage = new FileSettingsStorage(cwd, sdk.getAgentDir())
-  const parse = (text: string | undefined): Record<string, unknown> => {
-    const value: unknown = text === undefined ? {} : JSON.parse(text)
-    if (!isObject(value)) throw new Error("Global settings.json must contain an object")
-    return value
+  if (process.env.PI_DEFAULTS_RPC_FD !== undefined) {
+    if (process.env.PI_DEFAULTS_RPC_FD !== "6") throw new Error("Invalid defaults descriptor")
+    // Reuse one transport across extension/session reloads in the same process.
+    // Never fall back to the sandbox's disposable settings copy on bridge failure.
+    const key = Symbol.for("agentbox.defaults-channel")
+    const shared = globalThis as unknown as Record<symbol, ReturnType<typeof createDefaultsClient> | undefined>
+    if (!shared[key]) {
+      const socket = new Socket({ fd: 6, readable: true, writable: true })
+      socket.unref()
+      shared[key] = createDefaultsClient(socket)
+    }
+    return createRemoteDefaultsStore(shared[key])
   }
-  const read = () => {
-    let settings: Record<string, unknown> = {}
-    storage.withLock("global", (current: string | undefined) => { settings = parse(current) })
-    return settings
-  }
-  return {
-    read,
-    async setModel(provider, model) {
-      // Pi's set_model/cycle_model (also used by conversation restore) overwrite
-      // defaultProvider/defaultModel. Keep the explicit user choice separately,
-      // atomically with the ordinary defaults, under Pi's own storage lock.
-      storage.withLock("global", (current: string | undefined) =>
-        JSON.stringify({ ...parse(current), defaultProvider: provider, defaultModel: model,
-          agentboxDefaultModel: { provider, model } }, null, 2) + "\n")
-    },
-    async setThinking(level) {
-      if (!isThinkingLevel(level)) throw new Error("Invalid default thinking level")
-      // Keep explicit defaults separate from Pi's last-selected settings, just
-      // like the model default. A live thinking change must not replace this.
-      storage.withLock("global", (current: string | undefined) =>
-        JSON.stringify({ ...parse(current), defaultThinkingLevel: level,
-          agentboxDefaultThinkingLevel: level }, null, 2) + "\n")
-    },
-    async setDefaults(provider, model, thinking, auto) {
-      if (!isThinkingLevel(thinking) || typeof auto !== "boolean") throw new Error("Invalid defaults")
-      // All three choices share one lock/write: cancellation or a failed write
-      // cannot leave a partially saved model/thinking/auto selection.
-      storage.withLock("global", (current: string | undefined) =>
-        JSON.stringify({ ...parse(current), defaultProvider: provider, defaultModel: model,
-          agentboxDefaultModel: { provider, model }, defaultThinkingLevel: thinking,
-          agentboxDefaultThinkingLevel: thinking, agentboxAutoDefault: auto }, null, 2) + "\n")
-    },
-    async setAuto(enabled) {
-      storage.withLock("global", (current: string | undefined) =>
-        JSON.stringify({ ...parse(current), agentboxAutoDefault: enabled }, null, 2) + "\n")
-    },
-  }
+  return createFileDefaultsStore(cwd, loadSdk)
 }
 
 /** Input fields that identify the resource or operation governed by a tool call. */

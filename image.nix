@@ -711,6 +711,8 @@ let
     cp ${./extensions/lsp-client.ts} $out/lsp-client.ts
     cp ${./extensions/pi-workflow.ts} $out/pi-workflow.ts
     cp ${./extensions/pi-policy.ts} $out/pi-policy.ts
+    cp ${./rpc-runtime/defaults-store.mjs} $out/defaults-store.mjs
+    cp ${./rpc-runtime/defaults-channel.mjs} $out/defaults-channel.mjs
     cp ${./extensions/pi-approval.ts} $out/pi-approval.ts
     cp ${./extensions/pi-codex-accounts.ts} $out/pi-codex-accounts.ts
     cp ${./extensions/pi-openai-fast.ts} $out/pi-openai-fast.ts
