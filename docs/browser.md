@@ -18,7 +18,7 @@ services.agentbox.settings.browser = {
   allowedDomains = [ ]; # e.g. [ "example.com" "*.example.com" ]
   maxOutputChars = 16000;
   commandTimeoutMs = 30000;
-  idleTimeoutMs = 300000;
+  idleTimeoutMs = 1800000; # 30 minutes per browser daemon
   shmSize = "1g";
 };
 ```
@@ -30,7 +30,7 @@ services.agentbox.settings.browser = {
 | `allowedDomains` | `[]` | Empty permits all domains; otherwise hostname patterns, optionally prefixed `*.` (at most 128, each at most 253 characters). Not a replacement for container network policy. |
 | `maxOutputChars` | `16000` | Text output bound, range 1000–50000; truncation is marked. |
 | `commandTimeoutMs` | `30000` | Per-command deadline, range 1000–120000 ms. |
-| `idleTimeoutMs` | `300000` | Idle browser cleanup, range 10000–3600000 ms. |
+| `idleTimeoutMs` | `1800000` | Idle browser cleanup per daemon (30 minutes by default), range 10000–3600000 ms. |
 | `shmSize` | `"1g"` | Private container `/dev/shm` size; positive integer with optional `k`, `m`, or `g` suffix. `desktop.shmSize` takes precedence when desktop is also enabled. |
 | `decisions.enable` | `false` | Opt in to bounded OpenAI Decisions `run` actions. |
 | `decisions.apiKeyEnv` | `"OPENAI_API_KEY"` | Environment-variable **name**, matching `[A-Za-z_][A-Za-z0-9_]{0,127}`, not a key value. |
@@ -263,8 +263,12 @@ Preview never creates an identity, starts a browser or restores a login.
 `{"action":"close","identity":"work"}` resets that identity without closing the
 others. Its name remains available for reuse, but reopening starts with fresh
 login state. Explicit recovery of interrupted family work can also reclaim the
-interrupted identity's daemon. Idle timeout, session replacement/shutdown and
-process restart can discard logins. Nothing is saved/exported/restored; these are
+interrupted identity's daemon. Each identity has its own idle timer: working in
+one identity does not keep an unselected identity alive. If you explicitly set
+`settings.browser.idleTimeoutMs` to the former five-minute default (`300000`),
+remove that override or raise it for longer breaks between accounts.
+Session replacement/shutdown and process restart also discard logins, regardless
+of the idle setting. Nothing is saved/exported/restored; these are
 **temporary identities, not persistent browser profiles**. RPC project profiles
 (`piRpcApi.profiles`) remain unrelated.
 
@@ -505,7 +509,11 @@ It uses a temporary local fixture server to check form interaction, screenshots,
 console output, shared-tab cookies, same-domain named-identity cookie/localStorage
 isolation and independent close/reopen, separate-conversation state, an actual
 navigation allowlist rejection, and Phase 2 preview/ref-based takeover against
-the native daemon. HTTP/fd authorization and UI lifecycle have separate tests. It does **not** disable Chromium sandboxing.
+the native daemon. Add `--check-idle-expiry` to verify with a short timeout that
+an unused identity expires while a sibling stays active, and that reopening the
+expired identity starts without its old cookies. HTTP/fd authorization and UI
+lifecycle have separate tests. The smoke test does **not** disable Chromium
+sandboxing.
 
 ## Parser/frontend compatibility checks
 
