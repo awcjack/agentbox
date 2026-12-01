@@ -53,11 +53,12 @@ export function validateInput(request, refs, size = { width: 2560, height: 1600 
 // request must retain the OLD auth/session binding through disposal, including a
 // late acquire acknowledgement. Reads abort; mutations never retry. Release is
 // best effort (including on hidden/logout); server-side lease expiry is the fallback.
-export function createBrowserController({ sessionId, nativeSessionId, request, onChange = () => {}, visible = true, now = monotonicNow, setTimer = setTimeout, clearTimer = clearTimeout }) {
+export function createBrowserController({ sessionId, nativeSessionId, request, onChange = () => {}, visible = true, initialIdentity, now = monotonicNow, setTimer = setTimeout, clearTimer = clearTimeout }) {
   if (!id(sessionId) || !id(nativeSessionId)) throw new Error("A live native session is required.");
   const base = `/v1/sessions/${encodeURIComponent(sessionId)}/browser`;
   const connecting = "Connecting to the main conversation's browser…", paused = "Browser preview paused while this tab is hidden.";
   let identity = "default", identities = [{ name: "default", ready: false }];
+  let restoreIdentity = identityName(initialIdentity) ? initialIdentity : null;
   let reads = new AbortController();
   let disposed = false, started = false, polling = false, busy = false, revision = 0, failures = 0, pendingOperation = "", lastPollAt = -Infinity;
   let status = null, frame = null, frameDeadline = -Infinity, lease = null, message = visible ? connecting : paused, controlError = "";
@@ -127,6 +128,14 @@ export function createBrowserController({ sessionId, nativeSessionId, request, o
         || !known.some(entry => entry.name === "default")
         || !known.some(entry => entry.name === identity && entry.ready === next.ready)) invalid();
       identities = known.map(({ name, ready }) => ({ name, ready }));
+      // Discover through default first: a remembered identity may have been
+      // closed while this pane was unmounted. Restore only a current selection,
+      // never browser authority, frames or input drafts.
+      if (restoreIdentity !== null) {
+        const saved = restoreIdentity;
+        restoreIdentity = null;
+        if (selectIdentity(saved)) return;
+      }
       status = next;
       if (lease && (!next.ready || next.permissions.control !== true || next.capabilities.takeover !== true || next.control.mode !== "human" || lease.deadline <= now())) {
         forgetLease(); ownRevision = revision;
@@ -247,19 +256,23 @@ export function createBrowserController({ sessionId, nativeSessionId, request, o
       if (!disposed) { emit(); refreshSoon(); }
     }
   }
+  function selectIdentity(name) {
+    if (!getState().canSwitchIdentity || name === identity || !identityName(name) || !identities.some(entry => entry.name === name)) return false;
+    restoreIdentity = null;
+    reads.abort(); clearTimer(pollTimer); clearTimer(freshnessTimer); clearTimer(renewTimer);
+    polling = false;
+    revision++; identity = name; reads = new AbortController();
+    status = null; frame = null; frameDeadline = -Infinity; lease = null;
+    controlError = ""; failures = 0; message = visible ? connecting : paused;
+    emit();
+    if (visible && started) void poll();
+    return true;
+  }
   return {
     getState,
-    selectIdentity(name) {
-      if (!getState().canSwitchIdentity || name === identity || !identityName(name) || !identities.some(entry => entry.name === name)) return false;
-      reads.abort(); clearTimer(pollTimer); clearTimer(freshnessTimer); clearTimer(renewTimer);
-      polling = false;
-      revision++; identity = name; reads = new AbortController();
-      status = null; frame = null; frameDeadline = -Infinity; lease = null;
-      controlError = ""; failures = 0; message = visible ? connecting : paused;
-      emit();
-      if (visible && started) void poll();
-      return true;
-    },
+    // Preserve a pending selection through rapid unmount/remount cycles too.
+    getViewIdentity: () => restoreIdentity ?? identity,
+    selectIdentity,
     start() { if (!started && !disposed) { started = true; emit(); void poll(); } },
     setVisible(next) {
       if (disposed || next === visible) return;
@@ -454,7 +467,7 @@ export function mountBrowserPanel(root, options) {
   let shownFrame, shownRefs = "", shownIdentity = "default", shownIdentities = "";
   let direct, wheelX = 0, wheelY = 0;
   const now = options.now || monotonicNow;
-  const controller = createBrowserController({ visible: !doc.hidden, ...options, now, onChange(state) {
+  const controller = createBrowserController({ visible: !doc.hidden, ...options, initialIdentity: options.viewState?.identity, now, onChange(state) {
     if (shownIdentity !== state.identity) {
       shownIdentity = state.identity;
       direct?.reset(); shownFrame = null; shownRefs = "";
@@ -570,6 +583,6 @@ export function mountBrowserPanel(root, options) {
   controller.start();
   return {
     setVisible(visible) { if (!visible) stopResize(); controller.setVisible(visible); },
-    getViewState() { return { mode: viewMode, height: viewport.style.height }; },
+    getViewState() { return { mode: viewMode, height: viewport.style.height, identity: controller.getViewIdentity() }; },
     dispose() { stopResize(); direct.dispose(); controller.dispose(); shownFrame = null; shownRefs = ""; image.removeAttribute("src"); address.value = keyboard.value = text.value = key.value = url.value = ""; root.replaceChildren(); } };
 }
