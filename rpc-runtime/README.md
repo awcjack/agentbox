@@ -608,6 +608,16 @@ operations across the delegated family. No mutation retries. A failed/expired
 browser requires explicit agent recovery; a permanently closed private bridge
 returns `browser_bridge_closed` and requires restarting the conversation process.
 
+**Settings → Browser idle timeout** sets one server-wide preference for newly
+started Pi RPC processes. Select **Use managed default**, **Custom duration**
+(10–3600 seconds), or **Disabled**. You can open Settings without a running session.
+The managed default is `services.agentbox.settings.browser.idleTimeoutMs`
+(`browser.idleTimeoutMs` in the runtime JSON), which defaults to 30 minutes.
+The preference persists in the supervisor's `~/.pi/agentbox-rpc-browser.json`,
+not in the managed config. It does not alter running processes, standalone Pi, or
+`piRpcApi.limits.idleTimeoutMs`. When the supervisor stops an idle disconnected
+Pi session, its browsers are also closed.
+
 See [the browser guide](../docs/browser.md) and
 [wire/arbitration contract](../docs/browser-phase2-contract.md) for limits,
 security boundaries and remaining live acceptance requirements.
@@ -620,6 +630,8 @@ security boundaries and remaining live acceptance requirements.
 | `GET /health/live` | public | Process liveness |
 | `GET /health/ready` | public | Readiness; returns 503 during shutdown |
 | `GET /v1/profiles` | `profiles:read` | Profile names; rescans enabled workspace discovery and adds new projects atomically |
+| `GET /v1/browser/settings` | `browser:read` | Server-wide browser settings as `{idleTimeoutMs, managedIdleTimeoutMs, canWrite}`; 404 if browser support is disabled |
+| `PUT /v1/browser/settings` | `browser:read` and `browser:settings` | Save exactly `{idleTimeoutMs}`: `null` follows the managed default, `0` disables daemon expiry, `10000`–`3600000` sets a duration in milliseconds. Returns the updated settings. |
 | `GET /v1/folders` | `profiles:read` | Approved workspace roots as `{roots:[{profile,path}]}` |
 | `GET /v1/folders?path=...` | `profiles:read` | Folder path, root, parent, child directories and truncation flag |
 | `DELETE /v1/history/:nativeId?profile=default` | `sessions:delete` | Archive saved history without starting Pi; rejects an active session |

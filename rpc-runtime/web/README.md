@@ -435,6 +435,13 @@ stream; unavailable connections and browser network recovery explicitly reconnec
 Selecting a different session changes the browser subscription, not the running
 Pi process.
 
+**Settings → Browser idle timeout** controls the server-wide managed browser
+preference for newly started Pi RPC processes. Use the managed default, enter a
+custom duration (10–3600 seconds), or disable idle expiry. This is saved on the
+server, not in browser storage, and does not change running processes or Pi RPC
+session cleanup. A token with `browser:read` can view it; saving also requires
+`browser:settings` (wildcard tokens have both).
+
 Settings also includes **Session subagent concurrency**: set a positive integer cap,
 reset to the managed default, or show current status/managed ceiling in session
 notifications. Changes apply to the current session branch, persist with it, and

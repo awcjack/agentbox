@@ -8,7 +8,8 @@ function harness() {
   const nodes = new Map();
   const sandbox = {
     settingsTarget: null, calls: [], updateControls() {},
-    current: null, canChangeConversation: (ctx) => !ctx.record.settingsBusy,
+    current: null, token: "stub", canChangeConversation: (ctx) => Boolean(ctx && !ctx.record.settingsBusy),
+    mountBrowserIdleSettings: () => ({ open() { sandbox.browserSettingsOpened = true; } }), api: {}, report() {},
     drawer() {}, renderModelVisibility() {}, loadCommands: async (ctx) => { ctx.commands = []; },
     runSettingsCommand: (...args) => sandbox.calls.push(args),
     element: () => ({ value: "" }),
@@ -61,6 +62,14 @@ test("opening settings initializes all saved values without any prompt", async (
       assert.equal(h.calls.length, 0);
     }
   }
+});
+test("settings can open without a running conversation", async () => {
+  const h = harness();
+  await h.$("settings").handler();
+  assert.equal(h.$("settings-dialog").open, true);
+  assert.equal(h.$("conversation-settings").hidden, true);
+  assert.equal(h.browserSettingsOpened, true);
+  assert.equal(h.calls.length, 0);
 });
 test("save dispatches one atomic command preserving provider case and slash IDs", async () => {
   const h = harness();

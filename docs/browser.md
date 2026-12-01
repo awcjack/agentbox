@@ -18,7 +18,7 @@ services.agentbox.settings.browser = {
   allowedDomains = [ ]; # e.g. [ "example.com" "*.example.com" ]
   maxOutputChars = 16000;
   commandTimeoutMs = 30000;
-  idleTimeoutMs = 1800000; # 30 minutes per browser daemon
+  idleTimeoutMs = 1800000; # 30 minutes per browser daemon; 0 disables idle cleanup
   shmSize = "1g";
 };
 ```
@@ -30,7 +30,7 @@ services.agentbox.settings.browser = {
 | `allowedDomains` | `[]` | Empty permits all domains; otherwise hostname patterns, optionally prefixed `*.` (at most 128, each at most 253 characters). Not a replacement for container network policy. |
 | `maxOutputChars` | `16000` | Text output bound, range 1000–50000; truncation is marked. |
 | `commandTimeoutMs` | `30000` | Per-command deadline, range 1000–120000 ms. |
-| `idleTimeoutMs` | `1800000` | Idle browser cleanup per daemon (30 minutes by default), range 10000–3600000 ms. |
+| `idleTimeoutMs` | `1800000` | Managed idle timeout per browser daemon. Use `0` to disable idle cleanup or `10000`–`3600000` ms to set a timeout. Pi RPC can override this default server-wide in **Settings → Browser idle timeout**. |
 | `shmSize` | `"1g"` | Private container `/dev/shm` size; positive integer with optional `k`, `m`, or `g` suffix. `desktop.shmSize` takes precedence when desktop is also enabled. |
 | `decisions.enable` | `false` | Opt in to bounded OpenAI Decisions `run` actions. |
 | `decisions.apiKeyEnv` | `"OPENAI_API_KEY"` | Environment-variable **name**, matching `[A-Za-z_][A-Za-z0-9_]{0,127}`, not a key value. |
@@ -263,12 +263,18 @@ Preview never creates an identity, starts a browser or restores a login.
 `{"action":"close","identity":"work"}` resets that identity without closing the
 others. Its name remains available for reuse, but reopening starts with fresh
 login state. Explicit recovery of interrupted family work can also reclaim the
-interrupted identity's daemon. Each identity has its own idle timer: working in
-one identity does not keep an unselected identity alive. If you explicitly set
-`settings.browser.idleTimeoutMs` to the former five-minute default (`300000`),
-remove that override or raise it for longer breaks between accounts.
-Session replacement/shutdown and process restart also discard logins, regardless
-of the idle setting. Nothing is saved/exported/restored; these are
+interrupted identity's daemon. When idle cleanup is enabled, working in one
+identity does not keep an unselected identity alive. Set
+`services.agentbox.settings.browser.idleTimeoutMs = 0;` to disable automatic
+browser idle expiry. In Pi RPC, **Settings → Browser idle timeout** can save a
+server-wide custom duration or disable expiry for newly started Pi RPC processes.
+Choose **Use managed default** to return to the Nix setting. Running processes and
+standalone Pi are unaffected. Explicit close and session shutdown still clean up
+browsers. In Pi RPC, `settings.piRpcApi.limits.idleTimeoutMs` separately controls when a
+**disconnected Pi session** is stopped, which also closes its browsers. Session
+replacement or process restart does not preserve logins either. With idle
+cleanup disabled, a daemon left behind by a failed shutdown has no idle timer
+as a fallback. Nothing is saved/exported/restored; these are
 **temporary identities, not persistent browser profiles**. RPC project profiles
 (`piRpcApi.profiles`) remain unrelated.
 

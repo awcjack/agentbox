@@ -18,6 +18,7 @@ import { readTabs, saveTabs, clearTabs } from "./tab-storage.mjs";
 import { isConnectionInterruption, waitForReconnect } from "./connection.mjs";
 import { transcriptCursor, invalidateTranscript, applyTranscriptEvent } from "./transcript-cache.mjs";
 import { mountBrowserPanel } from "./browser-panel.mjs";
+import { mountBrowserIdleSettings } from "./browser-idle-settings.mjs";
 import { fetchDownload, saveDownload } from "./downloads.mjs";
 import { createFilePreview, isMediaPreviewPath } from "./file-preview.mjs";
 import { initContextResize } from "./context-resize.mjs";
@@ -185,10 +186,11 @@ function updateControls() {
   if (ctx?.restorePane) restoreContextPane(ctx);
   $("export-conversation").disabled = !canExportConversation(ctx);
   $("export-conversation").textContent = ctx?.record.exporting ? "Exporting..." : "Export JSON";
-  $("settings").disabled = !canChangeConversation(ctx) || ctx.record.settingsBusy;
-  if ($("settings-dialog").open) {
+  $("settings").disabled = !token;
+  if ($("settings-dialog").open && settingsTarget) {
     if (settingsTarget?.ctx !== ctx || settingsTarget?.nativeId !== ctx?.meta.nativeSessionId || !canWrite(ctx)) {
-      $("settings-dialog").close(); settingsTarget = null;
+      settingsTarget = null;
+      $("conversation-settings").hidden = $("model-visibility-settings").hidden = true;
     } else {
       const supported = ctx.commands?.some((command) => command.name === "agentbox-defaults");
       const disabled = !supported || !canChangeConversation(ctx) || ctx.record.settingsBusy;
@@ -2361,23 +2363,29 @@ function renderDefaultModels(ctx, initialize = false) {
   const saved = ctx.meta.defaultModel?.model;
   root.value = initialize ? (saved ? `${saved.provider}/${saved.id}` : "") : previous;
 }
+const browserIdleSettings = mountBrowserIdleSettings($, { request: api.request, onUnauthorized: report });
 $("settings").addEventListener("click", async () => {
+  if (!token) return;
   const ctx = current;
-  if (!canChangeConversation(ctx) || ctx.record.settingsBusy) return;
-  settingsTarget = { ctx, nativeId: ctx.meta.nativeSessionId };
+  const hasTarget = canChangeConversation(ctx) && !ctx.record.settingsBusy;
+  settingsTarget = hasTarget ? { ctx, nativeId: ctx.meta.nativeSessionId } : null;
+  $("conversation-settings").hidden = $("model-visibility-settings").hidden = !hasTarget;
   drawer(false);
-  $("default-auto").value = typeof ctx.meta.defaultModel?.auto === "boolean" ? (ctx.meta.defaultModel.auto ? "on" : "off") : "";
-  $("default-model").value = "";
-  $("subagent-cap").value = "";
-  $("model-visibility-search").value = "";
-  $("model-visibility-status").textContent = "";
-  renderModelVisibility(ctx);
-  renderDefaultModels(ctx, true);
-  // Initialize only on open; metadata/catalog refreshes must preserve this draft.
-  renderDefaultThinking(ctx);
+  if (hasTarget) {
+    $("default-auto").value = typeof ctx.meta.defaultModel?.auto === "boolean" ? (ctx.meta.defaultModel.auto ? "on" : "off") : "";
+    $("default-model").value = "";
+    $("subagent-cap").value = "";
+    $("model-visibility-search").value = "";
+    $("model-visibility-status").textContent = "";
+    renderModelVisibility(ctx);
+    renderDefaultModels(ctx, true);
+    // Initialize only on open; metadata/catalog refreshes must preserve this draft.
+    renderDefaultThinking(ctx);
+  }
   $("settings-dialog").showModal();
+  void browserIdleSettings.open();
   updateControls();
-  if (ctx.commands === undefined && !ctx.commandLoading) await loadCommands(ctx);
+  if (hasTarget && ctx.commands === undefined && !ctx.commandLoading) await loadCommands(ctx);
 });
 $("hide-profile-section").addEventListener("change", () => {
   hideProfile = $("hide-profile-section").checked;
@@ -2401,7 +2409,11 @@ $("show-all-models").addEventListener("click", () => {
   hiddenModels.clear(); persistModelVisibility(settingsTarget.ctx); renderModelVisibility(settingsTarget.ctx);
 });
 $("close-settings").addEventListener("click", () => $("settings-dialog").close());
-$("settings-dialog").addEventListener("close", () => { settingsTarget = null; });
+$("settings-dialog").addEventListener("close", () => {
+  if ($("settings-dialog").open) return;
+  settingsTarget = null;
+  browserIdleSettings.close();
+});
 async function runSettingsCommand(command, args = "", target = settingsTarget) {
   const ctx = target?.ctx, ownEpoch = epoch;
   if (!ctx || target.nativeId !== ctx.meta.nativeSessionId || !canChangeConversation(ctx) || ctx.record.settingsBusy
@@ -2783,7 +2795,7 @@ function logout(message = "", { clearRemembered = true, clearNavigation = true }
   deleteDenied = false; endTarget = null; $("end-dialog").close();
   $("delete-folder-dialog").close(); $("delete-folder-description").textContent = "";
   conversationTarget = null; $("conversation-action-dialog").close(); $("copy-dialog").close();
-  settingsTarget = null; $("settings-dialog").close(); $("settings-help").textContent = "";
+  settingsTarget = null; browserIdleSettings.close(); $("settings-dialog").close(); $("settings-help").textContent = "";
   $("copy-text").value = ""; $("conversation-action-preview").textContent = "";
   $("create-session").disabled = false; $("end-description").textContent = "";
   $("token").value = ""; $("prompt").value = ""; $("image-files").value = ""; $("new-name").value = "";

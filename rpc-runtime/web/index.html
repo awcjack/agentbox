@@ -17,7 +17,7 @@
     <aside class="sidebar" id="sidebar" aria-label="Session navigation">
       <div class="brand"><span class="brand-mark" aria-hidden="true">pi</span><span>Pi agent<span class="brand-sub">AGENTBOX</span></span><button id="close-drawer" class="icon-button mobile-only" aria-label="Close sessions">&times;</button></div>
       <button id="new-session" class="new-session" aria-label="New session" title="New session" disabled><span aria-hidden="true">+</span> <span class="new-session-label">New session</span> <kbd>N</kbd></button>
-      <button id="settings" class="text-button" type="button" title="Session subagents, model visibility and future defaults" disabled>Settings</button>
+      <button id="settings" class="text-button" type="button" title="Browser, session and display settings" disabled>Settings</button>
       <div id="profile-section">
         <label class="section-label" for="profile-filter">Profile</label>
         <select id="profile-filter" disabled aria-label="Filter sessions by profile"><option value="">All profiles</option></select>
@@ -113,41 +113,62 @@
     <div class="dialog-body">
       <div class="dialog-heading"><span class="dialog-eyebrow">PI SETTINGS</span><button id="close-settings" class="icon-button" type="button" aria-label="Close settings">&times;</button></div>
       <h2 id="settings-title">Settings</h2>
-      <h3>Defaults</h3>
-      <p class="field-note">For new sessions only.</p>
-      <div class="default-model-fields">
-        <div>
-          <label for="default-model">Model</label>
-          <select id="default-model"></select>
+      <section aria-labelledby="browser-idle-title">
+        <h3 id="browser-idle-title">Browser idle timeout</h3>
+        <p class="field-note">Applies server-wide to new Pi RPC processes, not to browsers in running sessions. This does not change the Pi RPC session timeout.</p>
+        <label for="browser-idle-mode">Timeout mode</label>
+        <select id="browser-idle-mode" disabled>
+          <option value="managed">Use managed default</option>
+          <option value="custom">Custom duration</option>
+          <option value="disabled">Disabled</option>
+        </select>
+        <div id="browser-idle-custom" hidden>
+          <label for="browser-idle-seconds">Idle duration in seconds (10–3600)</label>
+          <input id="browser-idle-seconds" type="number" min="10" max="3600" step="0.001" inputmode="decimal" disabled>
         </div>
-        <div>
-          <label for="default-thinking">Thinking</label>
-          <select id="default-thinking"></select>
+        <p id="browser-idle-managed" class="field-note"></p>
+        <button id="save-browser-idle-timeout" class="primary-button" type="button" disabled>Save browser idle timeout</button>
+        <p id="browser-idle-status" class="field-note" role="status"></p>
+      </section>
+      <div id="conversation-settings" hidden>
+        <h3>Defaults</h3>
+        <p class="field-note">For new sessions only.</p>
+        <div class="default-model-fields">
+          <div>
+            <label for="default-model">Model</label>
+            <select id="default-model"></select>
+          </div>
+          <div>
+            <label for="default-thinking">Thinking</label>
+            <select id="default-thinking"></select>
+          </div>
         </div>
+        <label for="default-auto">Auto</label>
+        <select id="default-auto"><option value="">Unknown — select a mode</option><option value="off">Off</option><option value="on">On</option></select>
+        <p class="field-note">Auto approves asks; denials still apply.</p>
+        <button id="save-defaults" class="primary-button" type="button">Save defaults</button>
+        <p id="settings-help" class="field-note" role="status"></p>
+        <h3>Session subagent concurrency</h3>
+        <p class="field-note">Limit concurrent subagents for this session branch while idle. Saved with the branch, not as a global default. The managed ceiling is enforced by Pi; use Show status to view it.</p>
+        <label for="subagent-cap">Proposed concurrency cap</label>
+        <input id="subagent-cap" type="number" min="1" step="1" required inputmode="numeric" placeholder="Positive whole number" aria-describedby="subagent-help">
+        <button id="save-subagent-cap" class="primary-button" type="button">Set concurrency cap</button>
+        <button id="reset-subagent-cap" class="text-button" type="button">Reset to managed default</button>
+        <button id="show-subagent-cap" class="text-button" type="button">Show subagent status</button>
+        <p id="subagent-help" class="field-note" role="status"></p>
       </div>
-      <label for="default-auto">Auto</label>
-      <select id="default-auto"><option value="">Unknown — select a mode</option><option value="off">Off</option><option value="on">On</option></select>
-      <p class="field-note">Auto approves asks; denials still apply.</p>
-      <button id="save-defaults" class="primary-button" type="button">Save defaults</button>
-      <p id="settings-help" class="field-note" role="status"></p>
-      <h3>Session subagent concurrency</h3>
-      <p class="field-note">Limit concurrent subagents for this session branch while idle. Saved with the branch, not as a global default. The managed ceiling is enforced by Pi; use Show status to view it.</p>
-      <label for="subagent-cap">Proposed concurrency cap</label>
-      <input id="subagent-cap" type="number" min="1" step="1" required inputmode="numeric" placeholder="Positive whole number" aria-describedby="subagent-help">
-      <button id="save-subagent-cap" class="primary-button" type="button">Set concurrency cap</button>
-      <button id="reset-subagent-cap" class="text-button" type="button">Reset to managed default</button>
-      <button id="show-subagent-cap" class="text-button" type="button">Show subagent status</button>
-      <p id="subagent-help" class="field-note" role="status"></p>
       <h3>Sidebar</h3>
       <label class="model-visibility-row"><input id="hide-profile-section" type="checkbox">Hide Profile section</label>
       <p id="sidebar-preference-status" class="field-note" role="status">Saved only in this browser. Hiding the section shows sessions from all profiles.</p>
-      <h3>Models shown in selector</h3>
-      <p class="field-note">Uncheck models to hide them. Saved only in this browser, separately for each provider/account. The current model always remains visible. This does not change Pi defaults or model access.</p>
-      <label for="model-visibility-search">Filter models</label>
-      <input id="model-visibility-search" type="search" placeholder="Model or provider">
-      <div id="model-visibility-list" class="model-visibility-list" role="group" aria-label="Models shown in selector"></div>
-      <button id="show-all-models" class="text-button" type="button">Show all models</button>
-      <p id="model-visibility-status" class="field-note" role="status"></p>
+      <div id="model-visibility-settings" hidden>
+        <h3>Models shown in selector</h3>
+        <p class="field-note">Uncheck models to hide them. Saved only in this browser, separately for each provider/account. The current model always remains visible. This does not change Pi defaults or model access.</p>
+        <label for="model-visibility-search">Filter models</label>
+        <input id="model-visibility-search" type="search" placeholder="Model or provider">
+        <div id="model-visibility-list" class="model-visibility-list" role="group" aria-label="Models shown in selector"></div>
+        <button id="show-all-models" class="text-button" type="button">Show all models</button>
+        <p id="model-visibility-status" class="field-note" role="status"></p>
+      </div>
     </div>
   </dialog>
 
