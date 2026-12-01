@@ -53,7 +53,7 @@ test("switching A → B → A restores each pane independently and disposes brow
   const { h, node, session, widths } = harness();
   const a = session("a"), b = session("b");
   h.current = a;
-  h.openBrowserPane({ viewState: { mode: "expanded", height: "55vh" } });
+  h.openBrowserPane({ viewState: { mode: "expanded", height: "55vh", identity: "work" } });
   node("context-pane-body").scrollTop = 120;
   widths.set("--context-width", "700px");
   h.closeContextPane({ remember: true });
@@ -70,6 +70,7 @@ test("switching A → B → A restores each pane independently and disposes brow
   assert.equal(widths.get("--context-width"), "700px");
   assert.equal(h.mounts.at(-1).viewState.mode, "expanded");
   assert.equal(h.mounts.at(-1).viewState.height, "55vh");
+  assert.equal(h.mounts.at(-1).viewState.identity, "work");
   assert.equal(h.mounts.at(-1).paneResize, h.paneResize);
   assert.equal(node("context-pane-body").focused, true, "only the original explicit open focused the pane");
   h.closeContextPane({ remember: true });

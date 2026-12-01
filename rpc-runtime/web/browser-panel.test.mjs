@@ -722,7 +722,7 @@ for (const mode of ["normal", "expanded", "fullscreen"]) {
     const mounted = mountBrowserPanel(root, { sessionId: "session/old", nativeSessionId: "native-old", request: f.request, ...f.time, viewState });
     const all = el => [el, ...el.children.flatMap(all)], nodes = all(root);
     const viewport = nodes.find(n => n.className?.startsWith("browser-viewport"));
-    const expected = { mode, height: "62vh" };
+    const expected = { mode, height: "62vh", identity: "default" };
     assert.deepEqual(mounted.getViewState(), expected);
     assert.equal(viewport.className, `browser-viewport${mode === "normal" ? "" : ` is-${mode}`}`);
     assert.equal(viewport.style.width, undefined);
@@ -740,7 +740,7 @@ for (const mode of ["normal", "expanded", "fullscreen"]) {
     snapshot.mode = "fullscreen"; snapshot.height = "1px";
     assert.deepEqual(mounted.getViewState(), { ...expected, height: "540px" });
     nodes.find(n => n.tag === "button" && n.textContent === "Fit preview").listeners.click();
-    assert.deepEqual(mounted.getViewState(), { mode: "normal", height: "" });
+    assert.deepEqual(mounted.getViewState(), { mode: "normal", height: "", identity: "default" });
     nodes.find(n => n.tag === "button" && n.textContent === "Take control").listeners.click();
     await flush();
     mounted.dispose(); await flush();
@@ -768,6 +768,48 @@ function identityFixture(handle) {
     return { ...ownBinding, identities: [{ name: "default", ready: true }, { name: "work", ready: true }], available: true, ready: true, ownership: "tab", capabilities: { liveView: true, takeover: true }, permissions: { view: true, control: true }, control };
   } });
 }
+
+test("pane remount restores its named identity without restoring control or drafts", async () => {
+  const doc = { createElement: tag => new FakeElement(tag, doc) };
+  const f = identityFixture();
+  const options = { sessionId: "session/old", nativeSessionId: "native-old", request: f.request, ...f.time };
+  const all = el => [el, ...el.children.flatMap(all)];
+  const root = new FakeElement("div", doc);
+  let mounted = mountBrowserPanel(root, options);
+  await flush();
+  const selector = all(root).find(n => n.attributes["aria-label"] === "Browser identity");
+  selector.value = "work"; selector.listeners.change(); await flush();
+  all(root).find(n => n.textContent === "Take control").listeners.click(); await flush();
+  const saved = mounted.getViewState();
+  assert.equal(saved.identity, "work");
+  mounted.dispose(); await flush();
+  assert.equal(f.mutations("release").at(-1).body.identity, "work");
+
+  // A second switch before discovery finishes must not overwrite the selection.
+  mounted = mountBrowserPanel(root, { ...options, viewState: saved });
+  assert.equal(mounted.getViewState().identity, "work");
+  const pending = mounted.getViewState(); mounted.dispose();
+  mounted = mountBrowserPanel(root, { ...options, viewState: pending });
+  await flush();
+  const nodes = all(root);
+  assert.equal(nodes.find(n => n.attributes["aria-label"] === "Browser identity").value, "work");
+  assert.equal(nodes.find(n => n.attributes["aria-label"] === "Browser URL").value, "https://work.test/");
+  assert.ok(nodes.filter(n => n.tag === "textarea").every(n => n.value === ""));
+  assert.equal(f.mutations("acquire").length, 1, "restoration never reacquires control");
+  assert.equal(f.mutations("input").length, 0);
+  mounted.dispose(); await flush();
+  assert.equal(f.time.size, 0);
+});
+
+for (const identity of ["closed", "INVALID", "../work"]) test(`unavailable or invalid saved identity ${identity} falls back to default`, async () => {
+  const doc = { createElement: tag => new FakeElement(tag, doc) }, root = new FakeElement("div", doc);
+  const f = identityFixture();
+  const mounted = mountBrowserPanel(root, { sessionId: "session/old", nativeSessionId: "native-old", request: f.request, ...f.time, viewState: { identity } });
+  await flush();
+  assert.equal(mounted.getViewState().identity, "default");
+  assert.ok(f.calls.every(call => !call.path.includes("?identity=")));
+  mounted.dispose();
+});
 
 test("identity switching clears bindings and polls immediately despite an old hung read", async () => {
   for (const operation of ["status", "frame"]) {
