@@ -6,6 +6,7 @@ import assert from "node:assert/strict"
 import { createServer } from "node:http"
 import { once } from "node:events"
 import { randomUUID } from "node:crypto"
+import { setTimeout as delay } from "node:timers/promises"
 import { BrowserIdentities, BrowserSession } from "../extensions/pi-browser.ts"
 import type { BrowserConfig } from "../extensions/pi-browser.ts"
 import { snapshotRef, runFixtureBrowser } from "./browser-smoke-helpers.ts"
@@ -205,6 +206,24 @@ try {
   assert(text(await personal.execute({ action: "get", property: "text" })).includes("storage personal"))
   await work.shutdown(); await personal.shutdown()
   await parent.disconnectControl()
+  if (process.argv.includes("--check-idle-expiry")) {
+    stage("named identities: configured idle timeout applies independently")
+    const idlePrimary = await make({ delegation: "isolated", idleTimeoutMs: 10_000 })
+    const idleIdentities = new BrowserIdentities(idlePrimary)
+    try {
+      const inactive = idleIdentities.select("work", true), active = idleIdentities.select("personal", true)
+      await inactive.execute({ action: "open", url: `${url}identity/work` })
+      await active.execute({ action: "open", url: `${url}identity/personal` })
+      for (let i = 0; i < 5; i++) {
+        await delay(2500)
+        assert.match(text(await active.execute({ action: "get", property: "text" })), /fixture_identity=personal/)
+      }
+      await assert.rejects(inactive.execute({ action: "get", property: "text" }), /Browser daemon expired/)
+      await inactive.execute({ action: "close" })
+      await inactive.execute({ action: "open", url })
+      assert.doesNotMatch(text(await inactive.execute({ action: "get", property: "text" })), /fixture_identity=/)
+    } finally { await idleIdentities.shutdown() }
+  }
   stage("bounded Decisions: real snapshots and actions with an offline chooser (no OpenAI request)")
   const decisions = await make({ decisions: { ...DECISIONS_DEFAULTS, enable: true } })
   await decisions.execute({ action: "open", url })
