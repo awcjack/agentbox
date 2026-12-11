@@ -172,6 +172,24 @@ dialog{border:1px solid #484038;background:#211f1c;color:var(--text);border-radi
 .sidebar .folder-delete { display: inline-flex; align-items: center; justify-content: center; width: 26px; height: 26px; flex-shrink: 0; border-radius: 4px; font-size: 18px; color: var(--muted); }
 .sidebar .folder-new-session:hover:not(:disabled) { background: var(--raised); color: var(--text); }
 .sidebar .folder-delete:hover:not(:disabled) { background: var(--accent-soft); color: var(--red); }
+.sidebar .project-mcp-button { flex-shrink: 0; min-height: 26px; padding: 0 6px; border-radius: 4px; color: var(--muted); font: 10px var(--mono); }
+.sidebar .project-mcp-button:hover:not(:disabled) { background: var(--raised); color: var(--text); }
+#project-mcp-dialog { width: min(520px, calc(100% - 32px)); }
+#project-mcp-dialog .field-note { margin: 12px 0; }
+#project-mcp-profile, #project-mcp-servers legend { overflow-wrap: anywhere; }
+#project-mcp-servers fieldset { min-inline-size: 0; margin: 0 0 12px; padding: 8px 12px 10px; border: 1px solid var(--border); border-radius: 6px; }
+#project-mcp-servers legend { max-width: 100%; padding: 0 4px; font: 12px var(--mono); }
+#project-mcp-servers label { margin: 4px 0; font-size: 12px; }
+#project-mcp-servers .project-mcp-hide-all { display: flex; align-items: center; gap: 8px; min-height: 24px; }
+#project-mcp-servers input { width: auto; accent-color: var(--accent); }
+#project-mcp-servers textarea { width: 100%; resize: vertical; margin-top: 6px; font-family: var(--mono); }
+#project-mcp-servers textarea:disabled { opacity: .55; }
+.project-mcp-actions { display: flex; gap: 10px; flex-wrap: wrap; justify-content: flex-end; align-items: center; }
+.project-mcp-actions .primary-button { width: auto; margin: 0; }
+@media (max-width: 720px) {
+  .sidebar .project-mcp-button { min-height: 32px; }
+  #project-mcp-servers textarea { font-size: 16px; }
+}
 @media (min-width: 721px) { .sidebar-collapsed .sidebar .folder-heading { display: none; } }
 
 /* Codex-inspired cooler palette and denser chrome (keeps warm accent). */

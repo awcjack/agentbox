@@ -19,6 +19,7 @@ import { isConnectionInterruption, waitForReconnect } from "./connection.mjs";
 import { transcriptCursor, invalidateTranscript, applyTranscriptEvent } from "./transcript-cache.mjs";
 import { mountBrowserPanel } from "./browser-panel.mjs";
 import { mountBrowserIdleSettings } from "./browser-idle-settings.mjs";
+import { mountProjectMcp } from "./project-mcp.mjs";
 import { fetchDownload, saveDownload } from "./downloads.mjs";
 import { createFilePreview, isMediaPreviewPath } from "./file-preview.mjs";
 import { initContextResize } from "./context-resize.mjs";
@@ -81,6 +82,16 @@ const api = createTransport(() => token);
 let token = "", auth = new AbortController(), epoch = 0, selection = 0, listVersion = 0;
 let tabsSignature = "";
 let openTabs = [], newTargetProfile = null;
+const projectMcp = mountProjectMcp($, {
+  request: api.request,
+  onUnauthorized: report,
+  restoreFocus(trigger) {
+    // A sidebar refresh can replace the button while the dialog is open.
+    const button = trigger.isConnected ? trigger
+      : $("sessions").querySelector(`[data-folder-key="${CSS.escape(trigger.dataset.folderKey)}"]`);
+    button?.focus({ preventScroll: true });
+  },
+});
 let current = null, sessions = [], profiles = [], history = [], readOnly = false, createDenied = false, createBusy = false;
 let endTarget = null, deleteDenied = false;
 let conversationTarget = null, settingsTarget = null;
@@ -613,6 +624,8 @@ function renderSessions() {
   updateTabTitle();
   renderTabs();
   hideSessionPreview();
+  const filter = $("profile-filter").value;
+  projectMcp.syncProfiles(profiles, filter);
   // Polls and streaming events must not detach the native drag source/targets.
   if (sessionDrag.isDragging()) return;
   rowSources.clear();
@@ -623,7 +636,6 @@ function renderSessions() {
   const archiveOpen = root.querySelector(".archived-sessions")?.open || false;
   const archiveFocused = document.activeElement === root.querySelector(".archived-sessions > summary");
   root.replaceChildren();
-  const filter = $("profile-filter").value;
   const live = sessions.filter((session) => !filter || session.profile === filter);
   const isArchived = (session) => session.archived || endedHistory.has(`${session.profile}:${session.id}`);
   function row(session, historical, container = root) {
@@ -710,7 +722,19 @@ function renderSessions() {
         event.preventDefault(); event.stopPropagation();
         openNew({ profile: profileName, folder: "" });
       });
-      projectSummary.append(projectAdd);
+      const mcp = element("button", "project-mcp-button", "MCP"); mcp.type = "button";
+      mcp.title = `MCP tool visibility for project ${profileName}`;
+      mcp.setAttribute("aria-label", `${mcp.title}${sectionKey === "archive" ? " (Archived)" : ""}`);
+      mcp.setAttribute("aria-haspopup", "dialog");
+      mcp.setAttribute("aria-controls", "project-mcp-dialog");
+      mcp.dataset.folderKey = `${projectOpenKey}:mcp`;
+      mcp.disabled = !token;
+      mcp.addEventListener("keydown", (event) => { if (["Enter", " "].includes(event.key)) event.stopPropagation(); });
+      mcp.addEventListener("click", (event) => {
+        event.preventDefault(); event.stopPropagation();
+        if (token && profiles.includes(profileName)) void projectMcp.open(profileName, { authSignal: auth.signal, trigger: mcp });
+      });
+      projectSummary.append(mcp, projectAdd);
       projectSummary.dataset.folderKey = projectOpenKey;
       const projectChildren = element("div", "folder-children");
       project.append(projectSummary, projectChildren);
@@ -722,6 +746,7 @@ function renderSessions() {
       project.addEventListener("toggle", () => { if (project.isConnected) folderOpen.set(projectOpenKey, project.open); });
       container.append(project);
       if (focusedFolder === projectOpenKey) projectSummary.focus({ preventScroll: true });
+      if (focusedFolder === `${projectOpenKey}:mcp`) mcp.focus({ preventScroll: true });
       if (focusedFolder === `${projectOpenKey}:new`) projectAdd.focus({ preventScroll: true });
 
       const folders = new Map();

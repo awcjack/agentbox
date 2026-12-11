@@ -172,6 +172,26 @@
     </div>
   </dialog>
 
+  <dialog id="project-mcp-dialog" aria-labelledby="project-mcp-title" aria-describedby="project-mcp-help">
+    <form id="project-mcp-form" class="dialog-body" autocomplete="off">
+      <div class="dialog-heading">
+        <span class="dialog-eyebrow">PROJECT SETTINGS</span>
+        <button id="close-project-mcp" type="button" class="icon-button" aria-label="Close MCP tool visibility" autofocus>&times;</button>
+      </div>
+      <h2 id="project-mcp-title">MCP tool visibility</h2>
+      <p class="field-note">Project: <strong id="project-mcp-profile"></strong></p>
+      <p id="project-mcp-help">Hide tools from future Pi processes in this project, including new, resumed, forked, and reverted sessions. Running processes, server connections, and global permissions are unchanged.</p>
+      <p id="project-mcp-names-help" class="field-note">Enter exact, case-sensitive tool names as reported by the server, one per line, without adding a server prefix. Blank lines are ignored.</p>
+      <div id="project-mcp-servers"></div>
+      <p id="project-mcp-status" class="field-note" role="status"></p>
+      <p id="project-mcp-error" class="form-error" role="alert" hidden></p>
+      <div class="project-mcp-actions">
+        <button id="reset-project-mcp" type="button" class="text-button" disabled>Clear all selections</button>
+        <button id="save-project-mcp" type="submit" class="primary-button" disabled>Save visibility</button>
+      </div>
+    </form>
+  </dialog>
+
   <dialog id="folder-dialog" aria-labelledby="folder-title">
     <form id="folder-form" class="dialog-body">
       <div class="dialog-heading"><span class="dialog-eyebrow">SESSION FOLDER</span><button type="button" id="cancel-folder" class="icon-button" aria-label="Close new folder">&times;</button></div>
