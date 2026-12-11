@@ -649,7 +649,10 @@ call, close, response, output, and tool-count limits. HTTP endpoints must use
 public HTTPS unless `transport.allowInsecureLoopback = true` explicitly enables
 a loopback endpoint. Identifier-shaped values cannot be distinguished from
 literals by the module schema, so MCP secret values belong in `environmentFile`.
-No MCP server is enabled by default.
+No MCP server is enabled by default. In the Pi RPC web UI, the **MCP** button
+beside a Project can hide a server's tools or individual tools for future Pi
+processes in that Project without disconnecting servers. See [per-project MCP
+tool visibility](rpc-runtime/README.md#per-project-mcp-tool-visibility).
 
 The managed MCP layer uses Pi's native `@earendil-works/pi-mcp` **1.5.2** client
 and transports, not a second MCP SDK. Agentbox retains its configuration, tool

@@ -174,6 +174,23 @@ Keep the explicit default `sessionDir` as a sibling path such as
 checks reject startup. Pi still loads each project's `AGENTS.md` / `CLAUDE.md`
 from that profile's cwd. Filesystem isolation is controlled separately below.
 
+### Per-project MCP tool visibility
+
+Click **MCP** beside a Project heading to hide all tools from one of its managed
+MCP servers, or enter exact, case-sensitive server tool names (one per line,
+without the `mcp__<server>__` prefix). To restore tools, uncheck **Hide all tools**
+or remove the individual names and save. **Clear all selections** followed by
+**Save visibility** removes the Project's preference entirely.
+
+Pi RPC saves the preference on the server (under `~/.pi/agentbox-rpc-project-mcp/`)
+and applies it when it next launches a Pi process for that Project, including
+resume, fork, and revert. Delegated `task` children inherit their launching Pi
+process's filter. Already-running sessions, other Projects, and standalone Pi
+are unchanged. This affects tool registration, not connections or permissions:
+enabled servers are still connected and queried for their tool lists, and the
+preference cannot expose tools blocked by managed policy. It is not a network
+or credential isolation boundary.
+
 ### Per-profile filesystem sandbox
 
 Agentbox's NixOS and nix-darwin container modules enable
@@ -630,6 +647,8 @@ security boundaries and remaining live acceptance requirements.
 | `GET /health/live` | public | Process liveness |
 | `GET /health/ready` | public | Readiness; returns 503 during shutdown |
 | `GET /v1/profiles` | `profiles:read` | Profile names; rescans enabled workspace discovery and adds new projects atomically |
+| `GET /v1/project-mcp?profile=default` | `sessions:read` | Managed server IDs and saved tool visibility as `{servers,hidden}` |
+| `PUT /v1/project-mcp?profile=default` | `sessions:write` | Replace that profile's visibility preference with `{hidden:[{server,tools}]}`. `tools:null` hides all tools from the server; a nonempty array hides exact server tool names. `{hidden:[]}` clears the preference. |
 | `GET /v1/browser/settings` | `browser:read` | Server-wide browser settings as `{idleTimeoutMs, managedIdleTimeoutMs, canWrite}`; 404 if browser support is disabled |
 | `PUT /v1/browser/settings` | `browser:read` and `browser:settings` | Save exactly `{idleTimeoutMs}`: `null` follows the managed default, `0` disables daemon expiry, `10000`–`3600000` sets a duration in milliseconds. Returns the updated settings. |
 | `GET /v1/folders` | `profiles:read` | Approved workspace roots as `{roots:[{profile,path}]}` |
