@@ -265,6 +265,7 @@ async function fixture(t, customConfig = config(), options = {}) {
     diagnostics: options.diagnostics,
     defaultsStore: options.defaultsStore,
     browserSettingsPath: options.browserSettingsPath,
+    projectMcpSettingsDir: options.projectMcpSettingsDir,
   });
   const address = await runtime.listen();
   const baseUrl = `http://127.0.0.1:${address.port}`;
@@ -844,6 +845,60 @@ async function createSession(baseUrl, body = { profile: "default" }) {
   assert.equal(result.response.status, 201);
   return result.body.session.id;
 }
+
+test("project MCP visibility persists and only affects future Pi processes in that project", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "pi-project-mcp-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const projectMcpSettingsDir = join(root, "project-mcp");
+  const wire = "PI_AGENTBOX_PROJECT_MCP_HIDDEN";
+  const cfg = config({ profiles: {
+    default: { cwd: root, sessionDir: join(root, "default"), env: { [wire]: "not-supervisor-owned" } },
+    other: { cwd: root, sessionDir: join(root, "other") },
+  } });
+  cfg.servers = { docs: {}, search: {}, off: { disabled: true } };
+  const readToken = "test-project-mcp-reader";
+  cfg.piRpcApi.auth.tokens.push({ sha256: createHash("sha256").update(readToken).digest("hex"), scopes: ["sessions:read"] });
+  const path = "/v1/project-mcp?profile=default";
+  const get = (baseUrl, query = path, options) => request(baseUrl, query, options);
+  const put = (baseUrl, hidden, options) => request(baseUrl, path, { method: "PUT", body: { hidden }, ...options });
+  const first = await fixture(t, cfg, { projectMcpSettingsDir });
+  const { baseUrl, spawns } = first;
+  const hidden = [{ server: "docs", tools: null }, { server: "search", tools: ["write-index"] }];
+  assert.equal((await get(baseUrl, path, { auth: false })).response.status, 401);
+  assert.equal((await get(baseUrl, "/v1/project-mcp?profile=missing")).response.status, 400);
+  assert.deepEqual((await get(baseUrl, path, { token: readToken })).body, { servers: ["docs", "search"], hidden: [] });
+  assert.equal((await put(baseUrl, hidden, { token: readToken })).response.status, 403);
+  assert.equal((await put(baseUrl, [{ server: "off", tools: null }])).response.status, 400);
+  assert.equal((await put(baseUrl, [{ server: "docs", tools: ["a", "a"] }])).response.status, 400);
+  assert.equal((await put(baseUrl, [{ server: "docs", tools: null, enable: true }])).response.status, 400);
+  await createSession(baseUrl);
+  assert.equal(spawns[0].options.env[wire], undefined);
+  assert.deepEqual((await put(baseUrl, hidden)).body, { servers: ["docs", "search"], hidden });
+  assert.equal(spawns[0].options.env[wire], undefined);
+  await createSession(baseUrl);
+  assert.deepEqual(JSON.parse(spawns[1].options.env[wire]), hidden);
+  await createSession(baseUrl, { profile: "other" });
+  assert.equal(spawns[2].options.env[wire], undefined);
+  await first.runtime.close();
+
+  await mkdir(cfg.piRpcApi.profiles.default.sessionDir);
+  await writeFile(join(cfg.piRpcApi.profiles.default.sessionDir, `${RESUME_ID}.jsonl`), `${JSON.stringify({ type: "session", id: RESUME_ID, cwd: root })}\n`);
+  // Entries survive a server being removed from the managed catalog, and can be cleared.
+  delete cfg.servers.docs;
+  const second = await fixture(t, cfg, { projectMcpSettingsDir });
+  assert.deepEqual((await get(second.baseUrl)).body, { servers: ["search"], hidden });
+  await createSession(second.baseUrl, { profile: "default", resume: RESUME_ID });
+  assert.deepEqual(JSON.parse(second.spawns[0].options.env[wire]), hidden);
+  assert.deepEqual((await put(second.baseUrl, [])).body.hidden, []);
+  await createSession(second.baseUrl);
+  assert.equal(second.spawns[1].options.env[wire], undefined);
+
+  await writeFile(join(projectMcpSettingsDir, `${Buffer.from("default").toString("hex")}.json`), "broken settings");
+  assert.equal((await get(second.baseUrl)).response.status, 503);
+  assert.deepEqual((await get(second.baseUrl, "/v1/project-mcp?profile=other")).body.hidden, []);
+  assert.equal((await put(second.baseUrl, [])).response.status, 200);
+  assert.deepEqual((await get(second.baseUrl)).body.hidden, []);
+});
 
 function waitForInput(child, pattern) {
   if (pattern.test(child.input)) return Promise.resolve();

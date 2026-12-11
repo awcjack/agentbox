@@ -19,6 +19,7 @@ import { serveDefaultsChannel } from "./defaults-channel.mjs";
 import { createDefaultsAuthority } from "./defaults-authority.mjs";
 import { discoverOrphanSessionDirs, discoverWorkspaceProfiles, PROFILE_NAME_RE } from "./discover-profiles.mjs";
 import { messageTitle } from "./web/session-title.mjs";
+import { createProjectMcpStore, managedMcpServerNames, MAX_PROJECT_MCP_BYTES, PROJECT_MCP_ENV, validateHiddenMcp } from "./project-mcp.mjs";
 
 const TASK_ID_RE = /^pi-workflow-[0-9a-f]{8}-[0-9a-f]{4}-[47][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const MAX_ENTRIES = 10_000;
@@ -847,7 +848,7 @@ function safeWrite(stream, object) {
 }
 
 class Session extends EventEmitter {
-  constructor({ id, profileName, profile, resume, resumePath, name, folder, config, browserIdleTimeoutMs, postBroker, defaultsStore, spawnProcess, signalProcessGroup, now, uuid, diagnose }) {
+  constructor({ id, profileName, profile, resume, resumePath, name, folder, config, hiddenMcp, browserIdleTimeoutMs, postBroker, defaultsStore, spawnProcess, signalProcessGroup, now, uuid, diagnose }) {
     super();
     this.id = id;
     this.profileName = profileName;
@@ -903,6 +904,8 @@ class Session extends EventEmitter {
     const postSessionId = resume ?? id;
     const launch = buildSandboxLaunch({ sandbox: config.sandbox, profile, executable: config.executable, args, browserRpcFd, postRpcFd, defaultsRpcFd });
     const env = { ...SAFE_CHILD_ENV, ...profile.env };
+    delete env[PROJECT_MCP_ENV];
+    if (hiddenMcp.length) env[PROJECT_MCP_ENV] = JSON.stringify(hiddenMcp);
     delete env.PI_BROWSER_RPC_FD;
     delete env.PI_RPC_BROWSER_IDLE_TIMEOUT_MS;
     delete env.PI_POST_BROKER_FD;
@@ -1654,6 +1657,13 @@ export function createRuntime(runtimeConfig, dependencies = {}) {
   const browserSettingsPath = dependencies.browserSettingsPath ?? join(homedir(), ".pi", "agentbox-rpc-browser.json");
   let browserIdleTimeoutMs = config.browserEnabled ? loadBrowserIdleTimeout(browserSettingsPath) : null;
   let browserSettingsWrites = Promise.resolve();
+  const mcpServers = managedMcpServerNames(runtimeConfig);
+  const projectMcp = createProjectMcpStore(dependencies.projectMcpSettingsDir ?? join(homedir(), ".pi", "agentbox-rpc-project-mcp"), mcpServers);
+  const projectMcpUnavailable = () => new HttpError(503, "project_mcp_unavailable", "Project MCP visibility settings are unavailable on the server.");
+  const readProjectMcp = async (profileName) => {
+    try { return await projectMcp.read(profileName); }
+    catch { throw projectMcpUnavailable(); }
+  };
 
   const server = createServer(async (request, response) => {
     securityHeaders(response);
@@ -1695,6 +1705,24 @@ export function createRuntime(runtimeConfig, dependencies = {}) {
         try { config.refreshProfiles?.(); }
         catch { throw new HttpError(503, "profile_discovery_failed", "Project discovery failed. Existing projects remain available; retry Refresh after checking the workspace and discovery limit."); }
         return json(response, 200, { profiles: [...config.profiles.keys()] });
+      }
+      if (url.pathname === "/v1/project-mcp" && ["GET", "PUT"].includes(request.method)) {
+        authenticate(request, config, request.method === "GET" ? "sessions:read" : "sessions:write");
+        const profile = url.searchParams.get("profile");
+        if (!config.profiles.has(profile)) throw new HttpError(400, "invalid_profile", "a configured profile is required");
+        if (request.method === "GET") return json(response, 200, { servers: mcpServers, hidden: await readProjectMcp(profile) });
+        const body = await readJson(request, Math.min(config.limits.maxBodyBytes, MAX_PROJECT_MCP_BYTES + 128));
+        if (!browserObject(body) || Object.keys(body).length !== 1 || !Object.hasOwn(body, "hidden")) {
+          throw new HttpError(400, "invalid_project_mcp", "Expected an object with a hidden list.");
+        }
+        let hidden;
+        try { hidden = validateHiddenMcp(body.hidden); }
+        catch (error) { throw new HttpError(400, "invalid_project_mcp", error.message); }
+        let saved;
+        try { saved = await projectMcp.write(profile, hidden); }
+        catch { throw projectMcpUnavailable(); }
+        if (!saved) throw new HttpError(400, "invalid_project_mcp", "Only configured or previously saved MCP servers can be hidden.");
+        return json(response, 200, { servers: mcpServers, hidden });
       }
       if (url.pathname === "/v1/browser/settings") {
         const token = authenticate(request, config, "browser:read");
@@ -1921,6 +1949,7 @@ export function createRuntime(runtimeConfig, dependencies = {}) {
         const creationKey = body.resume ? resumeKey : id;
         creating.add(creationKey);
         try {
+          const hiddenMcp = await readProjectMcp(body.profile);
           const saved = body.resume ? await resolveHistorySession(profile, body.resume, { details: true, selection: true }) : undefined;
           const resumePath = saved?.path;
           if (saved && saved.cwd !== profile.cwd) {
@@ -1953,7 +1982,7 @@ export function createRuntime(runtimeConfig, dependencies = {}) {
             }
           }
           if (shuttingDown) throw new HttpError(503, "shutting_down", "runtime is shutting down");
-          session = new Session({ id, profileName: body.profile, profile, resume: body.resume, resumePath, name: body.name, folder, config, browserIdleTimeoutMs, postBroker, defaultsStore, spawnProcess, signalProcessGroup, now, uuid, diagnose });
+          session = new Session({ id, profileName: body.profile, profile, resume: body.resume, resumePath, name: body.name, folder, config, hiddenMcp, browserIdleTimeoutMs, postBroker, defaultsStore, spawnProcess, signalProcessGroup, now, uuid, diagnose });
           if (saved?.selection) {
             session.conversationLocked = true;
             preparing.add(session);
@@ -2157,6 +2186,7 @@ export function createRuntime(runtimeConfig, dependencies = {}) {
             try { draft = conversationDraft(snapshot.branch[index].message); }
             catch { throw new HttpError(409, "unsupported_message", "selected message cannot be restored losslessly as a draft"); }
           }
+          const hiddenMcp = await readProjectMcp(session.profileName);
           if (creating.size + [...sessions.values()].filter((value) => value.exit === null).length >= config.limits.maxSessions) {
             throw new HttpError(429, "session_limit", "conversation changes require capacity for one replacement child");
           }
@@ -2179,7 +2209,7 @@ export function createRuntime(runtimeConfig, dependencies = {}) {
           if (shuttingDown) throw new HttpError(503, "shutting_down", "runtime is shutting down");
           try {
             child = new Session({ id: body.action === "fork" ? uuid() : session.id, profileName: session.profileName, profile: session.profile,
-              resume: nativeId, resumePath: path, config, browserIdleTimeoutMs, postBroker, defaultsStore, spawnProcess, signalProcessGroup, now, uuid, diagnose });
+              resume: nativeId, resumePath: path, config, hiddenMcp, browserIdleTimeoutMs, postBroker, defaultsStore, spawnProcess, signalProcessGroup, now, uuid, diagnose });
           } catch { throw new HttpError(502, "spawn_failed", "failed to start conversation child; source is unchanged"); }
           child.conversationLocked = true;
           preparing.add(child);
