@@ -198,6 +198,9 @@ const originalConfigPath = process.env.PI_WORKFLOW_CONFIG
 process.env.PI_WORKFLOW_CONFIG = "/managed/workflow.json"
 
 const task = tasks.tools.get("task")
+const originalMcpVisibility = process.env.PI_AGENTBOX_PROJECT_MCP_HIDDEN
+const mcpVisibility = '[{"server":"docs","tools":null}]'
+process.env.PI_AGENTBOX_PROJECT_MCP_HIDDEN = mcpVisibility
 const updates: any[] = []
 const parallel = await task.execute("task-1", {
   jobs: [
@@ -238,6 +241,9 @@ assert.equal(reviewerCall.stdin, "review one")
 assert.equal(reviewerCall.options.shell, false)
 assert.equal(reviewerCall.options.cwd, "/workspace/project")
 assert.equal(reviewerCall.options.env.PI_WORKFLOW_CHILD, "1")
+assert.equal(reviewerCall.options.env.PI_AGENTBOX_PROJECT_MCP_HIDDEN, mcpVisibility)
+if (originalMcpVisibility === undefined) delete process.env.PI_AGENTBOX_PROJECT_MCP_HIDDEN
+else process.env.PI_AGENTBOX_PROJECT_MCP_HIDDEN = originalMcpVisibility
 assert.deepEqual(reviewerCall.options.stdio, ["pipe", "pipe", "pipe", "pipe", "pipe"])
 assert.equal(reviewerCall.options.env.PI_WORKFLOW_APPROVAL_VERSION, "1")
 

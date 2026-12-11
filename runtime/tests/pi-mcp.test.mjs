@@ -163,6 +163,36 @@ test("honors the configured path, allow/deny policy, and pagination", async () =
   assert.equal(toolAllowed({ allow: ["read_*"], deny: ["*_secret"] }, "read_secret"), false)
 })
 
+test("project visibility hides whole servers and exact tools without disconnecting or renaming", async () => {
+  const raw = config({
+    docs: stdio("docs"),
+    search: stdio("search", { policy: { deny: ["blocked"], approval: "never" } }),
+  })
+  const tools = (names) => ({ listTools: async () => ({ tools: names.map((name) => ({ name, inputSchema: { type: "object" } })) }) })
+  const behaviors = { docs: tools(["lookup"]), search: tools(["a.b", "a_b", "blocked"]) }
+  const normal = await setup(raw, behaviors)
+  const scoped = await setup(raw, behaviors, { env: {
+    PI_WORKFLOW_CHILD: "1",
+    PI_AGENTBOX_PROJECT_MCP_HIDDEN: JSON.stringify([
+      { server: "docs", tools: null }, { server: "search", tools: ["a.b"] },
+    ]),
+  } })
+  const remaining = [...normal.tools.keys()].findLast((name) => name.startsWith("mcp__search__a_b"))
+  assert.ok(remaining)
+  assert.deepEqual([...scoped.tools.keys()], [remaining])
+  assert.deepEqual(scoped.records.clients.map((client) => client.transport.options.command), ["docs", "search"])
+  assert.deepEqual(scoped.records.clients.map((client) => client.closed), [0, 0])
+  assert.ok(normal.tools.has("mcp__docs__lookup"))
+  assert.ok(!normal.tools.has("mcp__search__blocked"))
+})
+
+test("malformed project visibility never silently exposes tools", async () => {
+  const runtime = await setup(config({ docs: stdio("docs") }), {}, { env: { PI_AGENTBOX_PROJECT_MCP_HIDDEN: "{}" } })
+  assert.equal(runtime.tools.size, 0)
+  assert.equal(runtime.records.clients.length, 0)
+  assert.equal(runtime.logs.length, 1)
+})
+
 test("isolates malformed and failed servers", async () => {
   const runtime = await setup(config({
     malformed: { transport: { type: "bogus" } },

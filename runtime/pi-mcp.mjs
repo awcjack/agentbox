@@ -563,6 +563,25 @@ function candidateToolName(server, tool) {
   return `${value.slice(0, 115)}__${shortHash(`${server}\0${tool}`)}`
 }
 
+// The RPC supervisor supplies this per-process JSON snapshot, inherited by task
+// children. It only removes tools after managed server policy and name assignment.
+function parseProjectMcpHidden(raw) {
+  const hidden = new Map()
+  if (raw === undefined) return hidden
+  if (Buffer.byteLength(raw) > 16 * 1024) throw new Error("Project MCP visibility exceeds 16 KiB")
+  const entries = JSON.parse(raw)
+  if (!Array.isArray(entries) || entries.length > 64) throw new Error("Invalid project MCP visibility")
+  for (const entry of entries) {
+    if (!isObject(entry) || typeof entry.server !== "string" || !SERVER_NAME_RE.test(entry.server) || hidden.has(entry.server)
+      || !(entry.tools === null || (Array.isArray(entry.tools) && entry.tools.length > 0 && entry.tools.length <= 1024
+        && entry.tools.every((name) => typeof name === "string" && name.length > 0 && Buffer.byteLength(name) <= MAX_TOOL_NAME_BYTES)))) {
+      throw new Error("Invalid project MCP visibility")
+    }
+    hidden.set(entry.server, entry.tools === null ? null : new Set(entry.tools))
+  }
+  return hidden
+}
+
 function assignToolNames(discovered) {
   const counts = new Map()
   for (const item of discovered) counts.set(item.candidate, (counts.get(item.candidate) ?? 0) + 1)
@@ -922,6 +941,13 @@ export function createPiMcpExtension(dependencies = {}) {
     pi.on("session_start", async () => {
       if (initialized || shuttingDown) return
       initialized = true
+      let hidden
+      try {
+        hidden = parseProjectMcpHidden(environment.PI_AGENTBOX_PROJECT_MCP_HIDDEN)
+      } catch {
+        log("invalid project MCP visibility; no MCP tools will be exposed")
+        return
+      }
       const configPath = environment.PI_AGENTBOX_RUNTIME_CONFIG || DEFAULT_CONFIG_PATH
       let config
       try {
@@ -964,6 +990,8 @@ export function createPiMcpExtension(dependencies = {}) {
 
       const registered = new Set()
       for (const item of assignToolNames(discovered)) {
+        const projectFilter = hidden.get(item.server.name)
+        if (projectFilter === null || projectFilter?.has(item.tool.name)) continue
         if (registered.has(item.registeredName)) {
           log(`tool ${item.server.name}/${item.tool.name} ignored due to an unresolvable name collision`)
           continue
