@@ -1,6 +1,6 @@
 # Native Pi integration
 
-Agentbox reuses Pi 1.5.2 where the native APIs preserve the managed contract. This
+Agentbox reuses Pi's native APIs where they preserve the managed contract. This
 is a migration of shared plumbing, not removal of Agentbox's security layer.
 
 ## MCP protocol client

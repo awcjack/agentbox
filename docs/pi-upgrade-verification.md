@@ -1,4 +1,4 @@
-# Pi 1.5.2 upgrade verification
+# Pi 1.10.0 upgrade verification
 
 Run these commands from `agentbox/`, with Nix's `nix-command` and `flakes`
 features enabled. They build/evaluate only; none activates a host or starts a
@@ -6,12 +6,14 @@ container. `path:.` includes untracked local source files, unlike a Git-backed
 flake reference.
 
 Only the Pi-specific `nixpkgs-unstable` input changed, to
-`04906337b6d53e8bb0eaf0470ae9f070a4d4eb55`. The base nixpkgs and OpenCode pins
+`d7b359e883fdb05ec71daf77bb6b411607564dfd`. The base nixpkgs and OpenCode pins
 are unchanged. Since unstable has dropped Intel macOS, `x86_64-darwin` builds
 that same upstream Pi recipe with Agentbox's existing 26.05 package set. Other
 platforms use unstable's Pi package directly. Pi keeps Agentbox's startup
-registration barrier and RPC model refresh patches. The upstream model catalogs
-replace the old OpenAI backport; there are no Agentbox-pinned model additions.
+registration barrier and RPC model refresh patches. The upstream catalogs include
+GPT-6.3 Astra for the OpenAI API and Codex, and Agentbox has no model additions.
+Pi.dev serves version-specific snapshots: forcing a refresh on Pi 1.5.2 doesn't
+fetch the catalog advertised to 1.10.0.
 `patches/pi-public-openai-catalogs.patch` lets the complete public OpenAI/Codex
 catalogs refresh without a native login. The work extension refreshes those
 catalogs before initial model selection, using Pi's persisted cache, four-hour
@@ -26,19 +28,20 @@ on all four advertised systems, including Intel macOS through the fallback above
 
 ```sh
 nix eval --raw 'path:.#pi-coding-agent.version' --no-update-lock-file
-# Expected: 1.5.2
+# Expected: 1.10.0
 nix flake check path:. --no-build --no-update-lock-file  # Linux
 
-nix build 'path:.#pi-coding-agent' --out-link result-pi-1.5.2 \
+nix build 'path:.#pi-coding-agent' --out-link result-pi-1.10.0 \
   --print-build-logs --no-update-lock-file
-./result-pi-1.5.2/bin/pi --version
+./result-pi-1.10.0/bin/pi --version
 ```
 
 ## Extension and runtime checks
 
 These use the packaged, patched Pi where the test needs upstream integration.
 The Codex check includes the deterministic startup-refresh barrier and real,
-offline RPC restoration/catalog-refresh regressions. It also mocks complete
+offline RPC restoration/catalog-refresh regressions, including Astra in the
+bundled OpenAI and Codex catalogs and on both Codex accounts. It also mocks complete
 public catalog downloads with arbitrary new model IDs, checking cold startup,
 work-only login, persisted model types, TTL/ETag revalidation, forced refresh,
 live alias updates, failures/cancellation, and offline restart. No live
@@ -48,6 +51,7 @@ credentials or model calls are needed.
 nix build \
   'path:.#pi-codex-accounts-test' \
   'path:.#pi-policy-extension-test' \
+  'path:.#pi-bulk-extension-test' \
   'path:.#pi-workflow-extension-test' \
   'path:.#pi-agentbox-extension-test' \
   'path:.#pi-browser-extension-test' \

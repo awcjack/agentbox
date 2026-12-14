@@ -356,7 +356,7 @@ and live/queued delivery using the bundled Pi loader without model calls.
 ### Pi goal mode
 
 Agentbox bundles upstream [`@narumitw/pi-goal` 0.53.1](https://github.com/narumiruna/pi-extensions/tree/86a5eda01aaf271ff0865b36d1a711dc972232e9/packages/pi-goal),
-characterized against **Pi 1.5.2**, without reimplementing its workflow.
+tested against the bundled Pi, without reimplementing its workflow.
 It continues one session-owned objective at settled idle boundaries until complete,
 paused, blocked, waiting, or limited. It does not start a goal automatically in a
 fresh session.
@@ -442,7 +442,7 @@ Focused offline checks (also run in CI):
 nix build .#agentbox-pi-goal-runtime .#pi-goal-extension-test .#pi-agentsmd-test .#pi-codex-wrapper-test
 ```
 
-The extension check uses Pi 1.5.2's real Jiti loader, lazy TUI/RPC routes, managed
+The extension check uses bundled Pi's real Jiti loader, lazy TUI/RPC routes, managed
 policy approvals, stale goal IDs, pause/resume/clear, token exhaustion and restored
 response caps. The wrapper check verifies policy-last ordering, immutable entry
 paths, rejection of user extensions, and exclusion from child sessions.
@@ -500,7 +500,7 @@ Before CLI/default/session model resolution, the work extension refreshes the
 live Codex registry after startup. Catalog metadata is public: fetching it needs
 neither a native login nor token refresh, including when only Codex Work is
 signed in. Credentials and configured auth headers remain separate.
-Agentbox patches Pi 1.5.2 to batch startup provider registrations before one
+Agentbox patches Pi to batch startup provider registrations before one
 awaited catalog/auth refresh, preventing intermittent account fallback on resume
 and missing aliases in new-session model lists. The web model picker loads after
 startup synchronization, retries transient read failures, and reloads on Refresh
@@ -515,15 +515,15 @@ Reply badges show the model/provider recorded on each old reply.
 
 ### OpenAI models and fast mode
 
-The Pi-only `nixpkgs-unstable` pin supplies **Pi 1.5.2**. Its upstream offline
-OpenAI API and Codex catalogs already include **GPT-6.1 Sol**, **GPT-6.1 Terra**,
-and OpenAI's `chat-latest`, `gpt-5.6-cyber`, `gpt-daybreak-blue-latest`, and
-`gpt-daybreak-red-latest`. Newer models are discovered dynamically, not added to
-an Agentbox-maintained model list.
-Provider-specific metadata comes from [Pi's OpenAI catalog](https://pi.dev/api/models/providers/openai)
-and [Codex catalog](https://pi.dev/api/models/providers/openai-codex). Native catalog
-refreshes remain authoritative. Select `/model openai/gpt-6.1-sol`,
-`/model openai-codex/gpt-6.1-sol`, or `/model codex-work/gpt-6.1-sol`.
+The Pi-only `nixpkgs-unstable` pin supplies **Pi 1.10.0**. Its upstream offline
+OpenAI API and Codex catalogs include **GPT-6.3 Astra**. Select
+`/model openai/gpt-6.3-astra`, `/model openai-codex/gpt-6.3-astra`, or
+`/model codex-work/gpt-6.3-astra`. Astra does not support the `off` thinking level.
+Agentbox does not maintain its own model list. Metadata comes from
+[Pi's OpenAI catalog](https://pi.dev/api/models/providers/openai) and
+[Codex catalog](https://pi.dev/api/models/providers/openai-codex). Pi.dev can
+serve different catalog snapshots for different Pi versions. Refreshing Pi 1.5.2
+does not make Astra 6.3 available; upgrade and redeploy the bundled executable.
 All published model types and metadata for `openai` and `openai-codex` are fetched
 and persisted in `~/.pi/agent/models-store.json`, independently of provider login.
 Pi revalidates stale catalogs at startup (four-hour TTL, conditional ETag requests);
