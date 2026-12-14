@@ -609,6 +609,36 @@ test("bounds tool list pages, names, and retained descriptions", async () => {
   assert.equal(tooManyNames.logs.some((line) => line.includes("distinct names")), true)
 })
 
+test("larger MCP schemas require a bounded per-server opt-in", async () => {
+  const tool = (name, size) => ({ name, inputSchema: { type: "object", description: "x".repeat(size) } })
+  const broad = {
+    listTools: async () => ({ tools: [tool("read", 10), tool("command", 300 * 1024), tool("reconcile", 350 * 1024)] }),
+  }
+  const overridden = stdio("broad", { maxToolSchemaBytes: 1024 * 1024 })
+  const runtime = await setup(config({ scoped: overridden, normal: stdio("broad") }), { broad })
+  assert.deepEqual([...runtime.tools.keys()].sort(), ["mcp__normal__read", "mcp__scoped__command", "mcp__scoped__read", "mcp__scoped__reconcile"])
+  assert.equal(runtime.logs.filter((line) => line.includes("exceeds 262144 bytes (maxToolSchemaBytes)")).length, 2)
+  assert.ok(runtime.logs.every((line) => line.startsWith("tool normal/")))
+
+  for (const invalid of [0, 1.5, 1024 * 1024 + 1, "1048576"]) {
+    assert.throws(() => parseConfig(config({}, { maxToolSchemaBytes: invalid })), /defaults\.maxToolSchemaBytes/)
+    assert.throws(() => parseServer("invalid", stdio("broad", { maxToolSchemaBytes: invalid }), {}), /maxToolSchemaBytes/)
+  }
+  const managedDefault = await setup(config({
+    inherited: stdio("broad"), stricter: stdio("broad", { maxToolSchemaBytes: 256 * 1024 }), scoped: overridden,
+  }, { maxToolSchemaBytes: 320 * 1024 }), { broad })
+  assert.deepEqual([...managedDefault.tools.keys()].sort(), [
+    "mcp__inherited__command", "mcp__inherited__read", "mcp__scoped__command", "mcp__scoped__read",
+    "mcp__scoped__reconcile", "mcp__stricter__read",
+  ])
+  const largePage = await setup(config({ scoped: overridden }), {
+    broad: { listTools: async () => ({ tools: [tool("one", 600 * 1024), tool("two", 600 * 1024)] }) },
+  })
+  assert.equal(largePage.tools.size, 0)
+  assert.equal(largePage.records.clients[0].closed, 1)
+  assert.ok(largePage.logs.some((line) => line.includes("tools/list page exceeds")))
+})
+
 test("closes a client after an invalid tool result", async () => {
   const runtime = await setup(config({ invalid: stdio("invalid") }), {
     invalid: {

@@ -19,7 +19,7 @@ const MAX_LIST_PAGES = 100
 const MAX_LIST_PAGE_BYTES = 1024 * 1024
 const MAX_ACCUMULATED_TOOL_BYTES = 4 * 1024 * 1024
 const MAX_DISCOVERED_TOOL_NAMES = 4_096
-const MAX_TOOL_SCHEMA_BYTES = 256 * 1024
+const DEFAULT_MAX_TOOL_SCHEMA_BYTES = 256 * 1024
 const MAX_TOOL_NAME_BYTES = 256
 const MAX_TOOL_DESCRIPTION_BYTES = 4_000
 const MAX_TOOL_TITLE_BYTES = 500
@@ -118,6 +118,7 @@ function parseDefaults(value) {
     "closeTimeoutMs",
     "maxOutputBytes",
     "maxResponseBytes",
+    "maxToolSchemaBytes",
     "maxToolsPerServer",
   ]), "defaults")
   return {
@@ -126,6 +127,7 @@ function parseDefaults(value) {
     closeTimeoutMs: positiveInteger(value.closeTimeoutMs, DEFAULT_CLOSE_TIMEOUT_MS, "defaults.closeTimeoutMs", 60_000),
     maxOutputBytes: outputByteLimit(value.maxOutputBytes, DEFAULT_MAX_OUTPUT_BYTES, "defaults.maxOutputBytes"),
     maxResponseBytes: responseByteLimit(value.maxResponseBytes, DEFAULT_MAX_RESPONSE_BYTES, "defaults.maxResponseBytes"),
+    maxToolSchemaBytes: positiveInteger(value.maxToolSchemaBytes, DEFAULT_MAX_TOOL_SCHEMA_BYTES, "defaults.maxToolSchemaBytes", MAX_LIST_PAGE_BYTES),
     maxToolsPerServer: positiveInteger(value.maxToolsPerServer, DEFAULT_MAX_TOOLS_PER_SERVER, "defaults.maxToolsPerServer", 1024),
   }
 }
@@ -262,6 +264,7 @@ export function parseServer(name, value, defaults) {
     "closeTimeoutMs",
     "maxOutputBytes",
     "maxResponseBytes",
+    "maxToolSchemaBytes",
     "maxTools",
   ]), `servers.${name}`)
   if (value.disabled !== undefined && typeof value.disabled !== "boolean") throw new Error(`servers.${name}.disabled must be boolean`)
@@ -313,6 +316,7 @@ export function parseServer(name, value, defaults) {
     closeTimeoutMs: positiveInteger(value.closeTimeoutMs, defaults.closeTimeoutMs, `servers.${name}.closeTimeoutMs`, 60_000),
     maxOutputBytes: outputByteLimit(value.maxOutputBytes, defaults.maxOutputBytes, `servers.${name}.maxOutputBytes`),
     maxResponseBytes: responseByteLimit(value.maxResponseBytes, defaults.maxResponseBytes, `servers.${name}.maxResponseBytes`),
+    maxToolSchemaBytes: positiveInteger(value.maxToolSchemaBytes, defaults.maxToolSchemaBytes, `servers.${name}.maxToolSchemaBytes`, MAX_LIST_PAGE_BYTES),
     maxTools: positiveInteger(value.maxTools, defaults.maxToolsPerServer, `servers.${name}.maxTools`, 1024),
   }
 }
@@ -793,8 +797,8 @@ export function createPiMcpExtension(dependencies = {}) {
             }
             seen.add(tool.name)
             if (!toolAllowed(server.policy, tool.name)) continue
-            if (!jsonFitsWithin(tool.inputSchema, MAX_TOOL_SCHEMA_BYTES)) {
-              log(`tool ${server.name}/${tool.name} ignored because its input schema exceeds ${MAX_TOOL_SCHEMA_BYTES} bytes`)
+            if (!jsonFitsWithin(tool.inputSchema, server.maxToolSchemaBytes)) {
+              log(`tool ${server.name}/${tool.name} ignored because its input schema exceeds ${server.maxToolSchemaBytes} bytes (maxToolSchemaBytes)`)
               continue
             }
             if (tools.length >= server.maxTools) throw new ProtocolViolationError(`server exposes more than the configured ${server.maxTools} allowed tools`)
