@@ -1550,6 +1550,11 @@ in
             default = 1024 * 1024;
             description = "Maximum HTTP request/response body and stdio protocol-buffer bytes.";
           };
+          maxToolSchemaBytes = lib.mkOption {
+            type = lib.types.ints.between 1 (1024 * 1024);
+            default = 256 * 1024;
+            description = "Default maximum input schema size for one MCP tool. The response and discovery page limits still apply.";
+          };
           maxToolsPerServer = lib.mkOption {
             type = lib.types.ints.between 1 1024;
             default = 128;
@@ -1644,6 +1649,11 @@ in
                   maxResponseBytes = lib.mkOption {
                     type = lib.types.nullOr (lib.types.ints.between 1024 (16 * 1024 * 1024));
                     default = null;
+                  };
+                  maxToolSchemaBytes = lib.mkOption {
+                    type = lib.types.nullOr (lib.types.ints.between 1 (1024 * 1024));
+                    default = null;
+                    description = "Maximum input schema size for one MCP tool on this server. Null inherits piConfig.mcpLimits.maxToolSchemaBytes.";
                   };
                   maxTools = lib.mkOption {
                     type = lib.types.nullOr (lib.types.ints.between 1 1024);
