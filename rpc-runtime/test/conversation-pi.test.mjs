@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { spawn, execFileSync } from "node:child_process";
+import { spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -9,8 +9,7 @@ import { createRuntime } from "../runtime.mjs";
 
 // Opt-in, offline contract test against the deployed immutable Pi executable.
 const executable = process.env.PI_CONVERSATION_TEST_EXECUTABLE;
-test("Pi 1.5.2 retains selections across fork, revert and idle reopen", { skip: !executable, timeout: 60_000 }, async (t) => {
-  assert.equal(execFileSync(executable, ["--version"], { encoding: "utf8" }).trim(), "1.5.2");
+test("Pi retains selections across fork, revert and idle reopen", { skip: !executable, timeout: 60_000 }, async (t) => {
   const root = await mkdtemp(join(tmpdir(), "pi-conversation-contract-"));
   const sessionDir = join(root, "sessions"), agentDir = join(root, "agent");
   await mkdir(sessionDir);

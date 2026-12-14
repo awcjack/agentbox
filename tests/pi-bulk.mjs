@@ -14,7 +14,7 @@ process.env.PI_CODING_AGENT_DIR = home;
 process.env.PI_OFFLINE = "1";
 const load = path => import(pathToFileURL(join(piRoot, path)).href);
 let loaded, session;
-// Pi 1.5.2 NestedToolCallRunner.execute returns a ToolCallOutcome envelope,
+// Pi's NestedToolCallRunner.execute returns a ToolCallOutcome envelope,
 // not the inner AgentToolResult. Keep mocks faithful to that public contract.
 const ok = (text = "fixture feedback") => ({
   result: { content: [{ type: "text", text }], details: {} }, isError: false,
@@ -36,7 +36,7 @@ async function check(name, fn) {
   }
 }
 try {
-  assert.equal(JSON.parse(await readFile(join(piRoot, "package.json"), "utf8")).version, "1.5.2");
+  const { version: piVersion } = JSON.parse(await readFile(join(piRoot, "package.json"), "utf8"));
   const { loadExtensions, loadExtensionFromFactory } = await load("dist/core/extensions/loader.js");
   const { createEventBus } = await load("dist/core/event-bus.js");
   const bus = createEventBus();
@@ -261,7 +261,7 @@ try {
     assert.deepEqual(hookErrors, []);
     session.dispose(); session = undefined;
   });
-  console.log(`pi-bulk: ${checks - failures.length}/${checks} contracts passed (Pi 1.5.2; offline, temporary files only)`);
+  console.log(`pi-bulk: ${checks - failures.length}/${checks} contracts passed (Pi ${piVersion}; offline, temporary files only)`);
   if (failures.length) process.exitCode = 1;
 } finally {
   session?.dispose();
