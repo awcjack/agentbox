@@ -67,8 +67,11 @@ plus todo/questions. Shell, web, MCP, and delegated tasks fall through to the
 default `ask`, making them auto eligible when auto is enabled. The broad default
 `ask` rule for `bash`, `web_*`, `mcp__*`, and `task` is included only when
 `defaultDecision != "ask"`, preserving their explicit asks if the default is
-changed to `allow` or `deny`. Task prompts
-and bounded string arguments from MCP/custom tools are policy targets. The
+changed to `allow` or `deny`. Task prompts and bounded string arguments from
+MCP/custom tools are managed-rule targets. For task prompts (including batched
+jobs) and the Brian Core `flow_product_save` Markdown body, immutable path guards
+inspect literal references rather than treating the whole text as a filename.
+Actual file arguments still fail closed if they cannot be canonicalized. The
 policy, workflow, and shared runtime JSON files are generated declaratively,
 mounted read-only, and cannot be replaced by Pi or project configuration.
 Browser string arguments remain managed-rule text targets; only extracted literal
