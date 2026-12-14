@@ -11,7 +11,7 @@ import { pathToFileURL } from "node:url";
 const root = process.argv[2];
 assert.ok(root, "usage: node tests/pi-codex-restore.mjs <pi package directory>");
 const { FileModelsStore } = await import(pathToFileURL(`${root}/dist/core/models-store.js`));
-const { openaiCodexProvider } = await import(pathToFileURL(`${root}/node_modules/@earendil-works/pi-ai/dist/providers/openai-codex.js`));
+const { builtinProviders } = await import(pathToFileURL(`${root}/node_modules/@earendil-works/pi-ai/dist/providers/all.js`));
 const extension = new URL("../extensions/pi-codex-accounts.ts", import.meta.url).pathname;
 const directory = await mkdtemp(join(tmpdir(), "pi-codex-restore-"));
 async function state(args, updateCatalog) {
@@ -47,7 +47,7 @@ async function state(args, updateCatalog) {
               const update = updateCatalog;
               updateCatalog = undefined;
               Promise.resolve().then(update).then(() => {
-                child.stdin.write(JSON.stringify({ id: "refreshed", type: "get_available_models" }) + "\n");
+                child.stdin.write(JSON.stringify({ id: "refreshed", type: "get_available_models", refresh: true }) + "\n");
               }).catch(reject);
             } else resolve({ ...initialState, initialModels, diagnostics: { stderr, events, args } });
           }
@@ -81,7 +81,14 @@ const expect = (result, provider, id) => {
   }
 };
 try {
-  const native = openaiCodexProvider();
+  const astra = "gpt-6.3-astra";
+  const builtins = builtinProviders();
+  for (const id of ["openai", "openai-codex"]) {
+    const model = builtins.find((provider) => provider.id === id)?.getModels().find((model) => model.id === astra);
+    assert.ok(model, `Missing bundled ${id}/${astra}`);
+    assert.equal(model.thinkingLevelMap?.off, null, `${id}/${astra} must not offer thinking off`);
+  }
+  const native = builtins.find((provider) => provider.id === "openai-codex");
   const remote = { ...native.getModels()[0], id: "remote-codex-fixture", name: "Remote fixture" };
   await new FileModelsStore(join(directory, "models-store.json")).write(native.id, {
     models: [remote], checkedAt: Date.now(), lastModified: Date.now() + 86_400_000,
@@ -157,6 +164,7 @@ try {
   }
   expect(await state(["--session", sessionPath, "--provider", native.id, "--model", "gpt-6.1-sol"]), native.id, "gpt-6.1-sol");
   expect(await state(["--no-session", "--provider", "codex-work", "--model", remote.id]), "codex-work", remote.id);
+  expect(await state(["--no-session", "--provider", "codex-work", "--model", astra]), "codex-work", astra);
   for (const modelId of ["gpt-6.1-sol", remote.id, "configured-codex"]) {
     await settings("codex-work", modelId);
     // The web supervisor creates persistent sessions with --session-id. Exercise

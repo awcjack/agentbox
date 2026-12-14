@@ -49,7 +49,7 @@ const additions = {
     "chat-latest": [400000, 5, 30],
     "gpt-5.6-cyber": [400000, 12.5, 75],
     "gpt-6.1-terra": [272000, 1, 5],
-    "gpt-daybreak-blue-latest": [1050000, 4, 20],
+    "gpt-daybreak-blue-latest": [1050000, 5, 30],
     "gpt-daybreak-red-latest": [400000, 12.5, 75],
   },
   "openai-codex": { "gpt-6.1-terra": [500000, 1, 5] },
@@ -176,7 +176,7 @@ for (const includeSol of [false, true]) {
   assert.equal(actual.name, "User OpenAI");
   assert.equal(actual.baseUrl, "https://override.invalid/v1");
   assert.equal(actual.contextWindow, 654321);
-  assert.deepEqual(actual.cost, { ...base.cost, input: 42, tiers: base.cost.tiers });
+  assert.deepEqual(actual.cost, { ...base.cost, input: 42, imageOutput: base.cost.imageOutput, tiers: base.cost.tiers });
   assert.equal(registry.find("openai-codex", id).name, "Topmost user Codex");
   assert.equal(registry.find("codex-work", id).name, "User Work");
   for (const provider of [...nativeIds, "codex-work"]) {
