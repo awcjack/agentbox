@@ -649,6 +649,13 @@ call, close, response, output, and tool-count limits. HTTP endpoints must use
 public HTTPS unless `transport.allowInsecureLoopback = true` explicitly enables
 a loopback endpoint. Identifier-shaped values cannot be distinguished from
 literals by the module schema, so MCP secret values belong in `environmentFile`.
+If discovery logs `input schema exceeds 262144 bytes`, override that server with
+`settings.piConfig.mcpServers.<name>.limits.maxToolSchemaBytes`. To change the
+256 KiB default for all servers without an override, set
+`settings.piConfig.mcpLimits.maxToolSchemaBytes`. Both settings accept up to
+`1048576` bytes (1 MiB). The response, discovery page, total metadata limits,
+and approval rules are unchanged.
+
 No MCP server is enabled by default. In the Pi RPC web UI, the **MCP** button
 beside a Project can hide a server's tools or individual tools for future Pi
 processes in that Project without disconnecting servers. See [per-project MCP
