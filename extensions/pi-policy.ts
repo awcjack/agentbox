@@ -96,7 +96,7 @@ interface PolicyConfig {
 
 interface PolicyTarget {
   value: string
-  path: boolean
+  kind: "path" | "infer" | "prose"
 }
 
 export interface PiPolicyDependencies {
@@ -312,21 +312,25 @@ function matches(pattern: string, value: string) {
   }
 }
 
-function collectStringTargets(value: unknown, targets: PolicyTarget[], depth = 0, path = false): boolean {
+function collectStringTargets(
+  value: unknown, targets: PolicyTarget[], depth = 0, kind: PolicyTarget["kind"] = "infer",
+  proseField?: readonly string[],
+): boolean {
   if (depth > MAX_TARGET_DEPTH) return false
   if (typeof value === "string") {
     if (value.length === 0) return true
     if (value.length > MAX_TARGET_CHARS || targets.length >= MAX_GENERIC_TARGETS) return false
-    targets.push({ value, path })
+    targets.push({ value, kind: proseField?.length === 0 ? "prose" : kind })
     return true
   }
   if (Array.isArray(value)) {
-    return value.every((entry) => collectStringTargets(entry, targets, depth + 1, path))
+    return value.every((entry) => collectStringTargets(entry, targets, depth + 1, kind))
   }
   if (isObject(value)) {
-    return Object.entries(value).every(([key, entry]) => (
-      collectStringTargets(entry, targets, depth + 1, path || /^(?:path|filePath|file_path|notebook_path|cwd|directory|dir|source|destination|dest)$/i.test(key))
-    ))
+    return Object.entries(value).every(([key, entry]) => {
+      const childKind = /^(?:path|filePath|file_path|notebook_path|cwd|directory|dir|source|destination|dest)$/i.test(key) ? "path" : kind
+      return collectStringTargets(entry, targets, depth + 1, childKind, key === proseField?.[0] ? proseField?.slice(1) : undefined)
+    })
   }
   return true
 }
@@ -346,23 +350,25 @@ function rawTargets(toolName: string, input: Record<string, unknown>) {
           complete = false
           break
         }
-        if (!collectStringTargets(file.path, targets, 0, true)) {
+        if (!collectStringTargets(file.path, targets, 0, "path")) {
           complete = false
           break
         }
       }
     }
   } else if (configured) {
-    for (const key of configured) complete = collectStringTargets(input[key], targets, 0, FILE_TOOLS.has(toolName)) && complete
+    const kind = FILE_TOOLS.has(toolName) ? "path" : toolName === "task" ? "prose" : "infer"
+    for (const key of configured) complete = collectStringTargets(input[key], targets, 0, kind) && complete
     if (toolName === "task" && Array.isArray(input.jobs)) {
       for (const job of input.jobs) {
-        if (isObject(job)) complete = collectStringTargets(job.prompt, targets) && complete
+        if (isObject(job)) complete = collectStringTargets(job.prompt, targets, 0, "prose") && complete
       }
     }
   } else {
-    // MCP and custom tools have arbitrary schemas, so all bounded string leaves
-    // are policy targets rather than silently falling back to the tool name.
-    complete = collectStringTargets(input, targets)
+    // Keep all bounded MCP/custom string leaves as managed rule targets. Only
+    // this exact field of this operation is known to be Markdown, not a path.
+    const flowSave = /^mcp__brian[-_]core__erp_(?:command|reconcile)$/.test(toolName) && input.command === "flow_product_save"
+    complete = collectStringTargets(input, targets, 0, "infer", flowSave ? ["payload", "input", "entry", "body"] : undefined)
   }
   if (toolName === "browser") {
     // Browser strings are page text/operations, not filenames. Keep every
@@ -370,19 +376,19 @@ function rawTargets(toolName: string, input: Record<string, unknown>) {
     // This also covers type and run.actions[].text without a second schema.
     const literals = new Set<string>()
     for (const target of [...targets]) {
-      if (target.path) continue
-      for (const value of browserPathLiterals(target.value)) {
+      if (target.kind === "path") continue
+      for (const value of textPathLiterals(target.value)) {
         if (literals.has(value)) continue
         if (targets.length >= MAX_GENERIC_TARGETS) { complete = false; break }
         literals.add(value)
-        targets.push({ value, path: true })
+        targets.push({ value, kind: "path" })
       }
     }
   }
   const unique = new Map<string, PolicyTarget>()
   for (const target of targets) {
     const existing = unique.get(target.value)
-    if (!existing || (!existing.path && target.path)) unique.set(target.value, target)
+    if (!existing || target.kind === "path" || (existing.kind === "prose" && target.kind === "infer")) unique.set(target.value, target)
   }
   return { targets: [...unique.values()], complete }
 }
@@ -397,7 +403,7 @@ function looksLikePath(target: string) {
  * spaces; otherwise punctuation/whitespace delimits individual path fragments.
  * Never send a whole prose leaf to realpath just because it contains a slash.
  */
-function* browserPathLiterals(text: string) {
+function* textPathLiterals(text: string): Generator<string> {
   // Keep exact non-whitespace spellings too: punctuation may belong to an
   // alias's filename, not just the surrounding prose. The scan below also
   // inspects punctuation-delimited fragments. Never split URLs into paths.
@@ -420,14 +426,14 @@ function* browserPathLiterals(text: string) {
         // Preserve complete rooted quoted paths (and aliases) with spaces. Also
         // inspect fragments inside quoted prose rather than treating it as a file.
         if (/^(?:\/|\.{1,2}\/|~\/)/u.test(value)) yield value
-        yield* browserPathLiterals(value)
+        yield* textPathLiterals(value)
       }
     }
   }
 }
 
 function isPathTarget(toolName: string, target: PolicyTarget) {
-  return target.path || (toolName !== "browser" && looksLikePath(target.value))
+  return target.kind === "path" || (target.kind === "infer" && toolName !== "browser" && looksLikePath(target.value))
 }
 
 function expandPath(path: string, cwd: string, home: string) {
@@ -525,18 +531,27 @@ async function immutableReason(
   const isWrite = WRITE_TOOLS.has(toolName)
   // A bash command is source text, never one filesystem path. Inspect its
   // extracted targets below (including canonical aliases), not its basename.
-  const pathTargets = toolName === "bash" ? [] : FILE_TOOLS.has(toolName)
-    ? targets
-    : targets.filter((target) => isPathTarget(toolName, target))
-
-  if (pathTargets.length > 0) {
-    for (const target of pathTargets) {
-      const path = await canonicalPath(target.value, cwd, home, realpath)
-      if (!path.resolved) return "Pi policy cannot safely canonicalize a file target"
-      if (isSensitivePath(path.lexical, isWrite) || isSensitivePath(path.canonical, isWrite)) return "Pi policy blocks access to a sensitive path"
-      if (isWrite && (isManagedWrite(path.lexical, configPath) || isManagedWrite(path.canonical, configPath))) {
-        return "Pi policy blocks writes to Nix-store or managed paths"
+  const pathTargets = new Set<string>()
+  if (toolName !== "bash") {
+    for (const target of targets) {
+      if (isPathTarget(toolName, target)) pathTargets.add(target.value)
+    }
+    for (const target of targets) {
+      if (target.kind !== "prose") continue
+      // Inspect path references for immutable guards without adding new
+      // managed-rule targets: the complete prose retains its rule decision.
+      for (const literal of textPathLiterals(target.value)) {
+        pathTargets.add(literal)
+        if (pathTargets.size > MAX_GENERIC_TARGETS) return "Pi policy cannot safely inspect this tool input within its target limits"
       }
+    }
+  }
+  for (const target of pathTargets) {
+    const path = await canonicalPath(target, cwd, home, realpath)
+    if (!path.resolved) return "Pi policy cannot safely canonicalize a file target"
+    if (isSensitivePath(path.lexical, isWrite) || isSensitivePath(path.canonical, isWrite)) return "Pi policy blocks access to a sensitive path"
+    if (isWrite && (isManagedWrite(path.lexical, configPath) || isManagedWrite(path.canonical, configPath))) {
+      return "Pi policy blocks writes to Nix-store or managed paths"
     }
   }
 

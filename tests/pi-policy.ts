@@ -457,6 +457,46 @@ assert.match((await call(aliases.toolCall, "bash", { command: "python3 -c \"prin
 assert.match((await call(aliases.toolCall, "mcp__files__read", { arguments: { path: "leak" } }, context({ cwd: root }))).reason, /sensitive path/)
 assert.match((await call(aliases.toolCall, "write", { path: "managed/new-policy.json" }, context({ cwd: root }))).reason, /Nix-store or managed/)
 
+// Known prose fields must not be treated as an entire filename. Use real
+// canonicalization so a stub cannot hide the original ENAMETOOLONG failure.
+{
+  const ctx = context({ cwd: root })
+  const job = (prompt: string, index: number) => ({ role: "general", resume: `fixture-${index}`, prompt })
+  const prompt = `${"Use the previously confirmed requirements and preserve the original request. ".repeat(5)}Keep the same payload/key/scope.`
+  const body = `# Product requirements\n\n${"This paragraph provides context for the design. ".repeat(8)}\n\n[Design](docs/design.md)`
+  const flowSave = (body: string, command = "flow_product_save") => ({ command, payload: { input: { entry: { section: "prd", body } } } })
+  const inputs = [
+    ["task", { prompt }, (text: string) => ({ prompt: text }), prompt],
+    ["task", { concurrency: 1, jobs: Array.from({ length: 4 }, (_, i) => job(`${prompt} Job ${i}.`, i)) },
+      (text: string) => ({ jobs: [job(prompt, 0), job(text, 1)] }), prompt],
+    ...["mcp__brian-core__erp_command", "mcp__brian_core__erp_command", "mcp__brian-core__erp_reconcile"].map(
+      tool => [tool, flowSave(body), flowSave, body] as const),
+  ] as const
+  symlinkSync("path-loop", join(root, "path-loop"))
+  for (const [tool, input, withText, text] of inputs) {
+    const before = structuredClone(input)
+    assert.equal(await call(aliases.toolCall, tool, input, ctx), undefined, `${tool}: prose must reach managed rules`)
+    assert.deepEqual(input, before, "policy must not rewrite the dispatched input")
+    assert.match((await call(aliases.toolCall, tool, withText(`${text}\nInspect ./leak first.`), ctx)).reason, /sensitive path/)
+    assert.match((await call(aliases.toolCall, tool, withText(`${text}\nInspect ./path-loop first.`), ctx)).reason, /canonicalize/)
+    const denied = harness(JSON.stringify({ version: 1, defaultDecision: "allow", rules: [
+      { tools: [tool], patterns: [text, `${text} Job 2.`], decision: "deny" },
+    ] }))
+    assert.match((await call(denied.toolCall, tool, input, ctx)).reason, /Denied by managed Pi policy/)
+    const asked = harness(JSON.stringify({ version: 1, defaultDecision: "allow", rules: [
+      { tools: [tool], patterns: [text, `${text} Job 2.`], decision: "ask" },
+    ] }))
+    assert.match((await call(asked.toolCall, tool, input, ctx)).reason, /approval was denied/)
+  }
+  assert.match((await call(aliases.toolCall, "read", { path: "path-loop" }, ctx)).reason, /canonicalize/)
+  assert.match((await call(aliases.toolCall, "mcp__files__read", { arguments: { path: "path-loop" } }, ctx)).reason, /canonicalize/)
+  const erp = "mcp__brian-core__erp_command"
+  assert.match((await call(aliases.toolCall, erp, flowSave(body, "other_command"), ctx)).reason, /canonicalize/)
+  assert.match((await call(aliases.toolCall, erp, { ...flowSave(body), path: "leak" }, ctx)).reason, /sensitive path/)
+  const tooManyReferences = Array.from({ length: 129 }, (_, i) => `docs/file-${i}`).join(" ")
+  assert.match((await call(aliases.toolCall, "task", { prompt: tooManyReferences }, ctx)).reason, /target limits/)
+}
+
 // Bulk orchestration authorizes every destination, never replacement text.
 for (const tool of ["bulk_edit", "bulk_write"]) {
   const file = (path: string) => tool === "bulk_edit"
