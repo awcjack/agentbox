@@ -34,6 +34,16 @@ export function compactionActivity({ busy, uncertain, outcome }) {
   return "";
 }
 
+// A successful summary doesn't mean the subsequent model turn succeeded.
+export function turnActivity({ compacting, promptPending, bashLabel, streaming, truncated, uncertain, outcome }) {
+  if (compacting) return compactionActivity({ busy: true });
+  if (promptPending) return "Waiting for Pi to acknowledge the prompt...";
+  if (bashLabel) return bashLabel;
+  if (streaming) return "Agent is working. You can steer or queue a follow-up.";
+  if (truncated) return "Response incomplete: output token limit reached. Check the conversation before continuing.";
+  return compactionActivity({ uncertain, outcome }) || "Ready when you are";
+}
+
 // Frontend-only file download: the entire argument is one literal absolute
 // path, not shell syntax. Recognized invalid commands must never reach Pi.
 export function downloadCommand(text) {

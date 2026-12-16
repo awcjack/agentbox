@@ -96,7 +96,7 @@ function harness(messages = [], request = async () => ({ data: {} })) {
     ["function hideCommandSuggestions(", "const compactHeader"],
     ["function promptHistory(", "function renderApprovals("],
   ]) vm.runInContext(section(start, end), h);
-  vm.runInContext(section('function clearCompactionDraft(', '$("stop").addEventListener'), h);
+  vm.runInContext(section('function clearSubmittedDraft(', '$("stop").addEventListener'), h);
   h.restoreDraft();
   return {
     h, $,
@@ -415,6 +415,46 @@ test("failed and ambiguous requests preserve the draft and never recall unconfir
     assert.equal($("prompt").value, "confirmed");
     await key("ArrowDown");
     assert.equal($("prompt").value, "unconfirmed");
+  }
+});
+
+test("a known pending preflight timeout shows progress instead of a failed send", async () => {
+  const { h, type, submit } = harness([], async (_path, { body }) => {
+    h.current.meta.promptRpc = { id: body.id, status: "pending" };
+    throw Object.assign(new Error("timeout"), { status: 504, code: "pi_timeout" });
+  });
+  await type("wait"); await submit();
+  assert.equal(h.errors.length, 0);
+  assert.match(h.notices.at(-1), /still processing.*Nothing was retried/);
+  assert.equal(h.current.record.draft.text, "wait");
+  h.current.meta.promptRpc.status = "accepted";
+  h.reconcilePrompt(h.current);
+  assert.equal(h.current.record.draft.text, "");
+  assert.equal(h.notices.at(-1), "");
+  assert.equal(h.calls.length, 1);
+});
+
+test("only a matching late prompt acknowledgment clears the unchanged draft, never a newer edit", async () => {
+  for (const mode of ["accepted", "edited", "failed", "replaced"]) {
+    const { h, type, submit } = harness([], async () => { throw Object.assign(new Error("timeout"), { status: 504 }); });
+    const ctx = h.current;
+    await type("original"); await submit();
+    const { id } = h.calls[0].body;
+    assert.match(id, /^prompt-[0-9a-f]{32}$/);
+    ctx.meta.promptPending = true;
+    ctx.meta.promptRpc = { id: "other", status: "accepted" };
+    h.reconcilePrompt(ctx);
+    await submit();
+    assert.equal(ctx.record.draft.text, "original");
+    if (mode === "edited") await type("new text");
+    if (mode === "replaced") ctx.meta.nativeSessionId = "different";
+    ctx.meta.promptPending = false;
+    ctx.meta.promptRpc = { id, status: mode === "failed" ? "failed" : "accepted", error: "Fixture rejection" };
+    h.reconcilePrompt(ctx);
+    assert.equal(ctx.record.draft.text, mode === "accepted" ? "" : mode === "edited" ? "new text" : "original");
+    assert.equal(ctx.record.promptRequest, undefined);
+    if (mode === "failed") assert.equal(ctx.record.notice.message, "Fixture rejection");
+    assert.equal(h.calls.length, 1);
   }
 });
 

@@ -61,6 +61,12 @@ Pi Web waits for a matching result via session refresh without issuing the
 command again. If the outcome cannot be confirmed, inspect the conversation
 before trying again. A completed summary appears as **Compaction summary**.
 
+If automatic compaction delays a prompt acknowledgment, Pi Web keeps your draft
+and waits for Pi's response without resending. Late acceptance clears only the
+unchanged draft in that conversation. An **INCOMPLETE** status means the last
+response hit the output token limit, even if Pi removed it from model context.
+Check the conversation and any tool results before continuing.
+
 ## Retry and interrupted-tool status
 
 Provider retry events have a separate live status: **Retrying 1/3**, recovery,

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { archiveCommand, bangCommand, compactCommand, compactionActivity, downloadCommand, commandQuery, commandSuggestions } from "./commands.mjs";
+import { archiveCommand, bangCommand, compactCommand, compactionActivity, turnActivity, downloadCommand, commandQuery, commandSuggestions } from "./commands.mjs";
 
 test("bangCommand parses OpenCode-style ! and !! prefixes", () => {
   assert.deepEqual(bangCommand("!ls -la"), { command: "ls -la", excludeFromContext: false });
@@ -50,6 +50,15 @@ test("compaction activity distinguishes running, ambiguous, and known outcomes",
     assert.equal(compactionActivity({ outcome }), `Last compaction: ${label}`);
   }
   assert.equal(compactionActivity({}), "");
+});
+
+test("an incomplete turn takes precedence over idle or a previous successful compaction", () => {
+  const turn = { truncated: true, outcome: "succeeded" };
+  assert.match(turnActivity(turn), /incomplete: output token limit/);
+  assert.match(turnActivity({ ...turn, streaming: true }), /Agent is working/);
+  assert.match(turnActivity({ ...turn, promptPending: true }), /acknowledge the prompt/);
+  assert.match(turnActivity({ ...turn, promptPending: true, compacting: true }), /Compacting/);
+  assert.equal(turnActivity({}), "Ready when you are");
 });
 
 test("downloadCommand handles one absolute literal path without shell expansion", () => {

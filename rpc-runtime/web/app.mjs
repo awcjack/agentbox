@@ -8,7 +8,7 @@ import { canGroupActions, toolPreview, toolState } from "./tool-display.mjs";
 import { retryState, retryLabel } from "./retry-state.mjs";
 import { accumulateChange, changesFromTool, createChangeAccumulator, formatDiffCount, summarizeFileChanges } from "./file-changes.mjs";
 import { findFilePreview, isMarkdownPath, pathBreadcrumb } from "./context-pane.mjs";
-import { archiveCommand, bangCommand, compactCommand, compactionActivity, downloadCommand, commandQuery, commandSuggestions, fastModeControl } from "./commands.mjs";
+import { archiveCommand, bangCommand, compactCommand, turnActivity, downloadCommand, commandQuery, commandSuggestions, fastModeControl } from "./commands.mjs";
 import { thinkingLevels, thinkingModelKey } from "./thinking.mjs";
 import { readAttachments, attachmentMessage, uploadAttachments, initComposerFileDrop } from "./attachments.mjs";
 import { sessionTitle } from "./session-title.mjs";
@@ -177,17 +177,17 @@ function isCompacting(ctx) {
   return Boolean(ctx?.state.isCompacting || ctx?.meta.compacting || ctx?.record.compactionSending);
 }
 function canCompact(ctx) {
-  return canWrite(ctx, "compact") && ctx.meta.compactAllowed === true && !isCompacting(ctx)
+  return canWrite(ctx, "compact") && ctx.meta.compactAllowed === true && !ctx.meta.promptPending && !isCompacting(ctx)
     && !ctx.state.isStreaming && !ctx.bash?.running && !ctx.state.pendingMessageCount && !ctx.meta.pendingUi?.length;
 }
 function canChangeConversation(ctx) {
-  return canWrite(ctx) && !ctx.state.isStreaming && !isCompacting(ctx) && !ctx.state.pendingMessageCount && !ctx.meta.pendingUi?.length && !ctx.record.sending && !ctx.record.readingImages && !ctx.record.autoModeBusy && !ctx.modelBusy && !ctx.thinkingBusy;
+  return canWrite(ctx) && !ctx.meta.promptPending && !ctx.state.isStreaming && !isCompacting(ctx) && !ctx.state.pendingMessageCount && !ctx.meta.pendingUi?.length && !ctx.record.sending && !ctx.record.readingImages && !ctx.record.autoModeBusy && !ctx.modelBusy && !ctx.thinkingBusy;
 }
 function canExportConversation(ctx) {
   return Boolean(ctx && active(ctx) && ctx.ready && ctx.online && ctx.meta?.status === "running"
     && !ctx.record.ending && !ctx.record.conversationBusy && !ctx.record.settingsBusy
     && !ctx.replacing && !ctx.meta.conversationReplacing && !ctx.state.isStreaming
-    && !isCompacting(ctx) && !ctx.state.pendingMessageCount && !ctx.meta.pendingUi?.length
+    && !isCompacting(ctx) && !ctx.meta.promptPending && !ctx.state.pendingMessageCount && !ctx.meta.pendingUi?.length
     && !ctx.record.sending && !ctx.record.autoModeBusy && !ctx.modelBusy && !ctx.thinkingBusy);
 }
 function browserPaneEligible(ctx) {
@@ -292,8 +292,9 @@ function updateControls() {
   const downloadDraft = Boolean(downloadCommand(draft?.text?.trim()));
   const compactDraft = Boolean(compactCommand(draft?.text?.trim()));
   const compacting = isCompacting(ctx);
+  const working = Boolean(streaming || bashRunning || compacting || ctx?.meta.promptPending);
   syncBashElapsedTimer(ctx);
-  $("send").disabled = !canWrite(ctx, compactDraft ? "compact" : "prompt") || compacting || ctx.record.sending || ctx.record.readingImages || ctx.modelBusy || ctx.thinkingBusy || (downloadDraft && ctx.record.downloading) || !(draft.text.trim() || draft.images.length);
+  $("send").disabled = !canWrite(ctx, compactDraft ? "compact" : "prompt") || compacting || ctx.meta.promptPending || ctx.record.sending || ctx.record.readingImages || ctx.modelBusy || ctx.thinkingBusy || (downloadDraft && ctx.record.downloading) || !(draft.text.trim() || draft.images.length);
   $("send").firstChild.textContent = ctx?.record.sending
     ? (ctx.record.compactionSending ? "Compacting " : bashRunning ? "Running " : "Sending ")
     : compactDraft ? "Compact " : downloadDraft ? (ctx?.record.downloading ? "Downloading " : "Download ")
@@ -310,8 +311,8 @@ function updateControls() {
   renderThinking(ctx);
   $("session-title").textContent = ctx ? displayTitle(ctx.meta) : "Pi coding workspace";
   $("session-subtitle").textContent = ctx ? `${ctx.meta?.profile || "workspace"} / ${ctx.meta?.cwd || ctx.state.sessionId || ctx.id}` : "Code, tools, and persistent conversations.";
-  $("session-status").textContent = !ctx ? "WORKSPACE" : !ctx.ready ? "SYNCING" : readOnly ? "READ ONLY" : ctx.meta?.status !== "running" ? (ctx.meta?.status || "OFFLINE").toUpperCase() : !ctx.online ? "OFFLINE" : streaming || bashRunning || compacting ? "WORKING" : "READY";
-  $("session-status").classList.toggle("working", streaming || bashRunning || compacting);
+  $("session-status").textContent = !ctx ? "WORKSPACE" : !ctx.ready ? "SYNCING" : readOnly ? "READ ONLY" : ctx.meta?.status !== "running" ? (ctx.meta?.status || "OFFLINE").toUpperCase() : !ctx.online ? "OFFLINE" : working ? "WORKING" : ctx.meta.truncated ? "INCOMPLETE" : "READY";
+  $("session-status").classList.toggle("working", working);
   const bashLabel = bashRunning
     ? (() => {
       const prefix = ctx.bash.excludeFromContext ? "!!" : "!";
@@ -322,8 +323,11 @@ function updateControls() {
     : "";
   const compactionDetail = ctx?.meta.compactRpc;
   $("activity-text").title = !compacting && ctx?.meta.lastCompaction === "failed" && compactionDetail?.status === "failed" ? compactionDetail.error || "" : "";
-  $("activity-text").textContent = !ctx ? "Choose a session to start" : readOnly ? "Read-only access" : ctx.meta?.status !== "running" ? "This process has ended. Resume from history to continue." : !ctx.online ? (ctx.meta.activity === "starting" ? "Starting Pi and initializing extensions. Your draft stays here." : "Synchronizing safely. Your draft stays here.") : ctx.stopping ? "Waiting for the agent to stop..." : compacting ? compactionActivity({ busy: true }) : bashRunning ? bashLabel : streaming ? "Agent is working. You can steer or queue a follow-up." : compactionActivity({ uncertain: ctx.record.compactionRequest, outcome: ctx.meta.lastCompaction }) || "Ready when you are";
-  document.querySelector(".activity").classList.toggle("busy", (streaming || bashRunning || compacting) && ctx?.online);
+  $("activity-text").textContent = !ctx ? "Choose a session to start" : readOnly ? "Read-only access" : ctx.meta?.status !== "running" ? "This process has ended. Resume from history to continue." : !ctx.online ? (ctx.meta.activity === "starting" ? "Starting Pi and initializing extensions. Your draft stays here." : "Synchronizing safely. Your draft stays here.") : ctx.stopping ? "Waiting for the agent to stop..." : turnActivity({
+    compacting, promptPending: ctx.meta.promptPending, bashLabel, streaming, truncated: ctx.meta.truncated,
+    uncertain: ctx.record.compactionRequest, outcome: ctx.meta.lastCompaction,
+  });
+  document.querySelector(".activity").classList.toggle("busy", working && ctx?.online);
   const pending = ctx?.state.pendingMessageCount || 0;
   $("queue-count").textContent = pending ? `${pending} queued` : "";
   $("welcome-foot").textContent = !token ? "Connect to your runtime to get started." : ctx ? "Your session is ready. Make the first move." : "Create a new session or pick up where you left off.";
@@ -1538,6 +1542,9 @@ function renderMessages() {
       body.append(renderBashExecution(message, messageKey(message) || String(index)));
     }
     if (message.errorMessage || ["error", "aborted"].includes(message.stopReason)) body.append(element("div", "message-error", message.errorMessage || (message.stopReason === "aborted" ? "Response stopped." : "The agent could not complete this response.")));
+    if (message.role === "assistant" && message.stopReason === "length" && !message.errorMessage) {
+      body.append(element("div", "message-error", "Response incomplete: output token limit reached."));
+    }
     if (message.role === "assistant" && !body.childElementCount) continue;
     if (previousArticle && canGroupActions(previousMessage, message)) {
       previousArticle.classList.add("action-group");
@@ -1734,6 +1741,7 @@ function applyMeta(ctx, meta) {
   }
   ctx.meta = meta;
   if (ctx.record.compactionRequest) reconcileCompaction(ctx);
+  if (ctx.record.promptRequest) reconcilePrompt(ctx);
   const index = sessions.findIndex((session) => session.id === ctx.id);
   if (index >= 0) sessions[index] = meta;
   renderApprovals(ctx); renderSessions();
@@ -2549,7 +2557,7 @@ $("subagent-cap").addEventListener("input", () => $("subagent-cap").setCustomVal
 $("reset-subagent-cap").addEventListener("click", () => runSettingsCommand("agentbox-subagents", "reset"));
 $("show-subagent-cap").addEventListener("click", () => runSettingsCommand("agentbox-subagents"));
 
-function clearCompactionDraft(ctx, version) {
+function clearSubmittedDraft(ctx, version) {
   const draft = ctx.record.draft;
   if (draft.version !== version) return;
   draft.text = ""; draft.images = []; draft.version++;
@@ -2562,16 +2570,32 @@ function reconcileCompaction(ctx) {
   if (pending.nativeId !== ctx.meta.nativeSessionId) { delete ctx.record.compactionRequest; return; }
   if (pending.id !== outcome?.id || !["succeeded", "failed", "aborted"].includes(outcome.status)) return;
   delete ctx.record.compactionRequest;
-  if (outcome.status === "succeeded") clearCompactionDraft(ctx, pending.version);
+  if (outcome.status === "succeeded") clearSubmittedDraft(ctx, pending.version);
   if (outcome.status === "failed" && typeof outcome.error === "string") {
     ctx.record.notice = { message: outcome.error, error: true };
     if (active(ctx)) showNotice(outcome.error, true);
   }
 }
+function requestId(type) {
+  // getRandomValues works on the private HTTP installations we support too.
+  return `${type}-${Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, "0")).join("")}`;
+}
+function reconcilePrompt(ctx) {
+  const pending = ctx.record.promptRequest, outcome = ctx.meta.promptRpc;
+  if (!pending) return;
+  if (pending.nativeId !== ctx.meta.nativeSessionId) { delete ctx.record.promptRequest; return; }
+  if (pending.id !== outcome?.id || !["accepted", "failed"].includes(outcome.status)) return;
+  delete ctx.record.promptRequest;
+  if (outcome.status === "accepted") clearSubmittedDraft(ctx, pending.version);
+  // Don't erase an unrelated warning that arrived while awaiting the reply.
+  if (ctx.record.notice !== pending.notice) return;
+  const message = outcome.status === "failed" ? outcome.error || "Pi rejected the prompt. Your draft was kept." : "";
+  ctx.record.notice = message ? { message, error: true } : null;
+  if (active(ctx)) showNotice(message, Boolean(message));
+}
 async function submitCompaction(ctx, command, version) {
   const ownEpoch = epoch, nativeId = ctx.meta.nativeSessionId;
-  // getRandomValues works on the private HTTP installations we support too.
-  const id = `compact-${Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, "0")).join("")}`;
+  const id = requestId("compact");
   const sameConversation = () => ownEpoch === epoch && ctx.meta.nativeSessionId === nativeId
     && (current?.record !== ctx.record || current.meta.nativeSessionId === nativeId);
   delete ctx.record.compactionRequest;
@@ -2579,7 +2603,7 @@ async function submitCompaction(ctx, command, version) {
   ctx.record.sending = true; ctx.record.compactionSending = true; updateControls();
   try {
     await rpc(ctx, { ...command, id }, true, nativeId);
-    if (sameConversation()) clearCompactionDraft(ctx, version);
+    if (sameConversation()) clearSubmittedDraft(ctx, version);
   } catch (error) {
     if (!sameConversation()) return;
     const target = current?.record === ctx.record ? current : null;
@@ -2636,7 +2660,7 @@ $("composer").addEventListener("submit", async (event) => {
     await submitCompaction(ctx, compact, version);
     return;
   }
-  if (!canWrite(ctx) || isCompacting(ctx)) return;
+  if (!canWrite(ctx) || isCompacting(ctx) || ctx.meta.promptPending) return;
   const bang = bangCommand(text);
   if (bang) {
     if (!bang.command) { showNotice("Type a shell command after ! (or !! to hide output from the model).", true); return; }
@@ -2677,6 +2701,9 @@ $("composer").addEventListener("submit", async (event) => {
   // Capture known transcript entries before dispatch, so an early server echo
   // reconciles with the accepted prompt instead of creating a duplicate.
   const recall = promptHistory(ctx);
+  let id;
+  const sameConversation = () => ownEpoch === epoch && ctx.meta.nativeSessionId === nativeId
+    && (current?.record !== ctx.record || current.meta.nativeSessionId === nativeId);
   ctx.record.sending = true; updateControls();
   try {
     await uploadAttachments(attachments, nativeId, (data) => api.request(path(ctx, "/uploads"), {
@@ -2685,16 +2712,27 @@ $("composer").addEventListener("submit", async (event) => {
     const command = { type: "prompt", message: attachmentMessage(text, attachments), streamingBehavior };
     if (images.length) command.images = images.map(({ data, mimeType }) => ({ type: "image", data, mimeType }));
     if (new TextEncoder().encode(JSON.stringify(command)).length > 7.5 * 1024 * 1024) throw new Error("This message is too large. Keep text and encoded attachments below 7.5 MiB.");
-    await rpc(ctx, command, true);
-    if (ownEpoch !== epoch) return;
-    if (ctx.meta.nativeSessionId === nativeId) recall.remember(text, command.message);
-    if (draft.version === version) { draft.text = ""; draft.images = []; draft.version++; }
+    id = requestId("prompt");
+    delete ctx.record.promptRequest;
+    await rpc(ctx, { ...command, id }, true, nativeId);
+    if (!sameConversation()) return;
+    recall.remember(text, command.message);
+    clearSubmittedDraft(ctx, version);
     ctx.record.notice = null;
-    if (current?.record === ctx.record) { restoreDraft(); showNotice(""); requestRefresh(current); }
+    if (current?.record === ctx.record) { showNotice(""); requestRefresh(current); }
   } catch (error) {
-    if (ownEpoch !== epoch) return;
-    if (current?.record === ctx.record) report(error, current, { write: true, command: "prompt", ambiguous: true });
+    if (!sameConversation()) return;
+    const target = current?.record === ctx.record ? current : null;
+    const awaitingAck = id && error.code === "pi_timeout" && target?.meta.promptRpc?.id === id && target.meta.promptRpc.status === "pending";
+    if (awaitingAck) {
+      ctx.record.notice = { message: "Pi is still processing the prompt. Your draft was kept. Nothing was retried.", error: false };
+      showNotice(ctx.record.notice.message);
+    } else if (target) report(error, target, { write: true, command: "prompt", ambiguous: true });
     else ctx.record.notice = { message: `${error.message} Your draft was kept. The message may have been accepted; inspect this session before resending.`, error: true };
+    if (id && (!error.status || error.status >= 500)) {
+      ctx.record.promptRequest = { id, nativeId, version, notice: ctx.record.notice };
+      if (target) reconcilePrompt(target);
+    }
   } finally { if (ownEpoch === epoch) { ctx.record.sending = false; if (current?.record === ctx.record) { updateControls(); requestRefresh(current); } } }
 });
 $("prompt").addEventListener("input", () => {
