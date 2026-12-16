@@ -1728,6 +1728,83 @@ test("timed-out oversized reads retain bounded correlation and do not kill Pi", 
   assert.deepEqual(child.signals, []);
 });
 
+test("manual compact is gated by profile and Pi activity, and a late reply settles a single dispatch", async (t) => {
+  const { baseUrl, runtime, children } = await fixture(t, config({
+    allowedCommands: ["compact", "get_state", "get_entries", "prompt", "abort"],
+    profiles: { limited: { cwd: "/workspace", allowedCommands: ["get_state"] } },
+    limits: { commandTimeoutMs: 75 },
+  }));
+  const limited = await createSession(baseUrl, { profile: "limited" });
+  assert.equal((await request(baseUrl, `/v1/sessions/${limited}`)).body.session.compactAllowed, false);
+  assert.equal((await request(baseUrl, `/v1/sessions/${limited}/rpc`, { method: "POST", body: { type: "compact" } })).response.status, 403);
+  assert.equal(children[0].input, "");
+  const id = await createSession(baseUrl), child = children[1], session = runtime.sessions.get(id);
+  const endpoint = `/v1/sessions/${id}`;
+  const details = async () => (await request(baseUrl, endpoint)).body.session;
+  const rpc = (body) => request(baseUrl, `${endpoint}/rpc`, { method: "POST", body });
+  assert.equal((await details()).compactAllowed, true);
+  child.output({ type: "agent_start" });
+  assert.equal((await rpc({ type: "compact" })).body.error.code, "compaction_busy");
+  child.output({ type: "agent_settled" });
+  child.output({ type: "queue_update", steering: [], followUp: ["queued"] });
+  assert.equal((await rpc({ type: "compact" })).body.error.code, "compaction_busy");
+  child.output({ type: "queue_update", steering: [], followUp: [] });
+  const compactId = `compact-${"a".repeat(32)}`;
+  const response = rpc({ type: "compact", id: compactId, customInstructions: "Focus on tests" });
+  await waitForInput(child, /Focus on tests/);
+  child.output({ type: "compaction_start", reason: "manual" });
+  const timeout = await response;
+  assert.equal(timeout.response.status, 504);
+  assert.equal(timeout.body.error.code, "pi_timeout");
+  assert.equal((await details()).compacting, true);
+  assert.deepEqual((await details()).compactRpc, { id: compactId, status: "pending" });
+  assert.equal((await rpc({ type: "compact" })).body.error.code, "compaction_busy");
+  assert.equal((await rpc({ type: "prompt", message: "must not interrupt" })).body.error.code, "compaction_busy");
+  assert.equal((await request(baseUrl, `${endpoint}/conversation`)).body.error.code, "conversation_busy");
+  assert.equal(child.input.trim().split("\n").length, 1, "the request is never retried");
+  const result = { summary: "Fixture summary" };
+  child.output({ type: "compaction_end", reason: "manual", result, aborted: false });
+  child.output({ type: "response", command: "compact", id: compactId, success: true, data: result });
+  const settled = await details();
+  assert.equal(settled.compacting, false);
+  assert.equal(settled.lastCompaction, "succeeded");
+  assert.deepEqual(settled.compactRpc, { id: compactId, status: "succeeded" });
+  assert.equal(session.uncertainWrite, false);
+  assert.ok(session.events.records.some(({ data }) => JSON.parse(data).id === compactId), "the late response is also visible on SSE");
+});
+
+test("compaction metadata distinguishes automatic failure, cancellation, and a late RPC rejection", async (t) => {
+  const diagnostics = [];
+  const { baseUrl, children } = await fixture(t, config({ allowedCommands: ["compact", "abort"], limits: { commandTimeoutMs: 50 } }), {
+    diagnostics: { record: (event, fields) => diagnostics.push({ event, ...fields }) },
+  });
+  const id = await createSession(baseUrl), child = children[0], endpoint = `/v1/sessions/${id}`;
+  const details = async () => (await request(baseUrl, endpoint)).body.session;
+  const rpc = (body) => request(baseUrl, `${endpoint}/rpc`, { method: "POST", body });
+  child.output({ type: "compaction_start", reason: "threshold" });
+  assert.equal((await details()).compacting, true);
+  child.output({ type: "compaction_end", reason: "threshold", aborted: false, errorMessage: "Fixture provider timeout" });
+  assert.equal((await details()).lastCompaction, "failed");
+  assert.equal(diagnostics.find(({ event }) => event === "compaction_end")?.success, false);
+  const compactId = `compact-${"b".repeat(32)}`;
+  const pending = rpc({ type: "compact", id: compactId });
+  await waitForInput(child, /"type":"compact"/);
+  assert.equal((await pending).response.status, 504);
+  const abort = rpc({ type: "abort", id: "abort-compact" });
+  await waitForInput(child, /abort-compact/);
+  child.output({ type: "compaction_start", reason: "manual" });
+  child.output({ type: "compaction_end", reason: "manual", aborted: true });
+  child.output({ type: "response", command: "compact", id: compactId, success: false, error: "Compaction cancelled" });
+  child.output({ type: "response", command: "abort", id: "abort-compact", success: true });
+  assert.equal((await abort).response.status, 200);
+  assert.deepEqual((await details()).compactRpc, { id: compactId, status: "aborted" });
+  assert.equal((await details()).lastCompaction, "aborted");
+  const rejectedId = `compact-${"c".repeat(32)}`;
+  assert.equal((await rpc({ type: "compact", id: rejectedId })).response.status, 504);
+  child.output({ type: "response", command: "compact", id: rejectedId, success: false, error: "Already compacted" });
+  assert.deepEqual((await details()).compactRpc, { id: rejectedId, status: "failed", error: "Already compacted" });
+});
+
 test("shutdown detaches backpressured streams before Pi emits its final events", async (t) => {
   const { baseUrl, runtime } = await fixture(t);
   const id = await createSession(baseUrl), session = runtime.sessions.get(id);
