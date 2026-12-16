@@ -8,7 +8,7 @@ import { canGroupActions, toolPreview, toolState } from "./tool-display.mjs";
 import { retryState, retryLabel } from "./retry-state.mjs";
 import { accumulateChange, changesFromTool, createChangeAccumulator, formatDiffCount, summarizeFileChanges } from "./file-changes.mjs";
 import { findFilePreview, isMarkdownPath, pathBreadcrumb } from "./context-pane.mjs";
-import { archiveCommand, bangCommand, downloadCommand, commandQuery, commandSuggestions, fastModeControl } from "./commands.mjs";
+import { archiveCommand, bangCommand, compactCommand, compactionActivity, downloadCommand, commandQuery, commandSuggestions, fastModeControl } from "./commands.mjs";
 import { thinkingLevels, thinkingModelKey } from "./thinking.mjs";
 import { readAttachments, attachmentMessage, uploadAttachments, initComposerFileDrop } from "./attachments.mjs";
 import { sessionTitle } from "./session-title.mjs";
@@ -173,14 +173,21 @@ function setNetwork(status, label) {
 function canWrite(ctx, command = "prompt") {
   return Boolean(ctx && active(ctx) && ctx.ready && ctx.online && ctx.meta?.status === "running" && !ctx.record.ending && !ctx.record.conversationBusy && !ctx.replacing && !ctx.meta.conversationReplacing && !readOnly && (!ctx.record.settingsBusy || command === "ui") && !ctx.record.forbidden.has(command));
 }
+function isCompacting(ctx) {
+  return Boolean(ctx?.state.isCompacting || ctx?.meta.compacting || ctx?.record.compactionSending);
+}
+function canCompact(ctx) {
+  return canWrite(ctx, "compact") && ctx.meta.compactAllowed === true && !isCompacting(ctx)
+    && !ctx.state.isStreaming && !ctx.bash?.running && !ctx.state.pendingMessageCount && !ctx.meta.pendingUi?.length;
+}
 function canChangeConversation(ctx) {
-  return canWrite(ctx) && !ctx.state.isStreaming && !ctx.state.isCompacting && !ctx.state.pendingMessageCount && !ctx.meta.pendingUi?.length && !ctx.record.sending && !ctx.record.readingImages && !ctx.record.autoModeBusy && !ctx.modelBusy && !ctx.thinkingBusy;
+  return canWrite(ctx) && !ctx.state.isStreaming && !isCompacting(ctx) && !ctx.state.pendingMessageCount && !ctx.meta.pendingUi?.length && !ctx.record.sending && !ctx.record.readingImages && !ctx.record.autoModeBusy && !ctx.modelBusy && !ctx.thinkingBusy;
 }
 function canExportConversation(ctx) {
   return Boolean(ctx && active(ctx) && ctx.ready && ctx.online && ctx.meta?.status === "running"
     && !ctx.record.ending && !ctx.record.conversationBusy && !ctx.record.settingsBusy
     && !ctx.replacing && !ctx.meta.conversationReplacing && !ctx.state.isStreaming
-    && !ctx.state.isCompacting && !ctx.state.pendingMessageCount && !ctx.meta.pendingUi?.length
+    && !isCompacting(ctx) && !ctx.state.pendingMessageCount && !ctx.meta.pendingUi?.length
     && !ctx.record.sending && !ctx.record.autoModeBusy && !ctx.modelBusy && !ctx.thinkingBusy);
 }
 function browserPaneEligible(ctx) {
@@ -283,26 +290,28 @@ function updateControls() {
   $("attach").disabled = !ctx || readOnly || ctx.record.sending;
   const bashRunning = Boolean(ctx?.bash?.running);
   const downloadDraft = Boolean(downloadCommand(draft?.text?.trim()));
+  const compactDraft = Boolean(compactCommand(draft?.text?.trim()));
+  const compacting = isCompacting(ctx);
   syncBashElapsedTimer(ctx);
-  $("send").disabled = !canWrite(ctx) || ctx.record.sending || ctx.record.readingImages || ctx.modelBusy || ctx.thinkingBusy || (downloadDraft && ctx.record.downloading) || !(draft.text.trim() || draft.images.length);
+  $("send").disabled = !canWrite(ctx, compactDraft ? "compact" : "prompt") || compacting || ctx.record.sending || ctx.record.readingImages || ctx.modelBusy || ctx.thinkingBusy || (downloadDraft && ctx.record.downloading) || !(draft.text.trim() || draft.images.length);
   $("send").firstChild.textContent = ctx?.record.sending
-    ? (bashRunning ? "Running " : "Sending ")
-    : downloadDraft ? (ctx?.record.downloading ? "Downloading " : "Download ")
+    ? (ctx.record.compactionSending ? "Compacting " : bashRunning ? "Running " : "Sending ")
+    : compactDraft ? "Compact " : downloadDraft ? (ctx?.record.downloading ? "Downloading " : "Download ")
     : shellMode ? (streaming ? "Queue " : "Run ")
     : streaming ? "Queue " : "Send ";
-  $("send-mode").hidden = !streaming || bashRunning || downloadDraft;
+  $("send-mode").hidden = !streaming || bashRunning || downloadDraft || compactDraft || compacting;
   $("send-mode").disabled = !canWrite(ctx);
-  $("stop").hidden = !streaming && !bashRunning;
+  $("stop").hidden = !streaming && !bashRunning && !ctx?.state.isCompacting;
   $("stop").disabled = bashRunning
     ? !canWrite(ctx, "abort_bash") || ctx?.stopping
     : !canWrite(ctx, "abort") || ctx?.stopping;
   $("stop").textContent = ctx?.stopping ? "Stopping..." : "Stop";
-  $("model").disabled = !canWrite(ctx, "set_model") || streaming || bashRunning || ctx?.modelBusy || ctx?.thinkingBusy || !ctx?.record.models.length;
+  $("model").disabled = !canWrite(ctx, "set_model") || streaming || compacting || bashRunning || ctx?.modelBusy || ctx?.thinkingBusy || !ctx?.record.models.length;
   renderThinking(ctx);
   $("session-title").textContent = ctx ? displayTitle(ctx.meta) : "Pi coding workspace";
   $("session-subtitle").textContent = ctx ? `${ctx.meta?.profile || "workspace"} / ${ctx.meta?.cwd || ctx.state.sessionId || ctx.id}` : "Code, tools, and persistent conversations.";
-  $("session-status").textContent = !ctx ? "WORKSPACE" : !ctx.ready ? "SYNCING" : readOnly ? "READ ONLY" : ctx.meta?.status !== "running" ? (ctx.meta?.status || "OFFLINE").toUpperCase() : !ctx.online ? "OFFLINE" : streaming || bashRunning ? "WORKING" : "READY";
-  $("session-status").classList.toggle("working", streaming || bashRunning);
+  $("session-status").textContent = !ctx ? "WORKSPACE" : !ctx.ready ? "SYNCING" : readOnly ? "READ ONLY" : ctx.meta?.status !== "running" ? (ctx.meta?.status || "OFFLINE").toUpperCase() : !ctx.online ? "OFFLINE" : streaming || bashRunning || compacting ? "WORKING" : "READY";
+  $("session-status").classList.toggle("working", streaming || bashRunning || compacting);
   const bashLabel = bashRunning
     ? (() => {
       const prefix = ctx.bash.excludeFromContext ? "!!" : "!";
@@ -311,8 +320,10 @@ function updateControls() {
       return `Running ${prefix}${short}`;
     })()
     : "";
-  $("activity-text").textContent = !ctx ? "Choose a session to start" : readOnly ? "Read-only access" : ctx.meta?.status !== "running" ? "This process has ended. Resume from history to continue." : !ctx.online ? (ctx.meta.activity === "starting" ? "Starting Pi and initializing extensions. Your draft stays here." : "Synchronizing safely. Your draft stays here.") : ctx.stopping ? "Waiting for the agent to stop..." : ctx.state.isCompacting ? "Compacting conversation..." : bashRunning ? bashLabel : streaming ? "Agent is working. You can steer or queue a follow-up." : "Ready when you are";
-  document.querySelector(".activity").classList.toggle("busy", (streaming || bashRunning) && ctx?.online);
+  const compactionDetail = ctx?.meta.compactRpc;
+  $("activity-text").title = !compacting && ctx?.meta.lastCompaction === "failed" && compactionDetail?.status === "failed" ? compactionDetail.error || "" : "";
+  $("activity-text").textContent = !ctx ? "Choose a session to start" : readOnly ? "Read-only access" : ctx.meta?.status !== "running" ? "This process has ended. Resume from history to continue." : !ctx.online ? (ctx.meta.activity === "starting" ? "Starting Pi and initializing extensions. Your draft stays here." : "Synchronizing safely. Your draft stays here.") : ctx.stopping ? "Waiting for the agent to stop..." : compacting ? compactionActivity({ busy: true }) : bashRunning ? bashLabel : streaming ? "Agent is working. You can steer or queue a follow-up." : compactionActivity({ uncertain: ctx.record.compactionRequest, outcome: ctx.meta.lastCompaction }) || "Ready when you are";
+  document.querySelector(".activity").classList.toggle("busy", (streaming || bashRunning || compacting) && ctx?.online);
   const pending = ctx?.state.pendingMessageCount || 0;
   $("queue-count").textContent = pending ? `${pending} queued` : "";
   $("welcome-foot").textContent = !token ? "Connect to your runtime to get started." : ctx ? "Your session is ready. Make the first move." : "Create a new session or pick up where you left off.";
@@ -352,12 +363,13 @@ async function loadCommands(ctx) {
 function renderCommandSuggestions() {
   const ctx = current, input = $("prompt"), root = $("command-suggestions");
   const key = `${ctx?.id}:${input.value}`;
-  if (!canWrite(ctx) || $("composer").hidden || document.activeElement !== input
+  const compactAllowed = canWrite(ctx, "compact") && ctx.meta.compactAllowed === true;
+  if ((!canWrite(ctx) && !compactAllowed) || $("composer").hidden || document.activeElement !== input
     || commandQuery(input.value, input.selectionStart, input.selectionEnd) === null || dismissedCommands === key) {
     hideCommandSuggestions(); return;
   }
-  if (ctx.commands === undefined && !ctx.commandLoading) loadCommands(ctx);
-  commandItems = commandSuggestions(input.value, ctx.commands);
+  if (canWrite(ctx) && ctx.commands === undefined && !ctx.commandLoading) loadCommands(ctx);
+  commandItems = commandSuggestions(input.value, canWrite(ctx) ? ctx.commands : [], { compactAllowed });
   if (key !== commandKey) commandIndex = 0;
   commandKey = key;
   commandIndex = Math.max(0, Math.min(commandIndex, commandItems.length - 1));
@@ -379,7 +391,7 @@ function renderCommandSuggestions() {
 }
 function chooseCommand(index) {
   const ctx = current, command = commandItems[index];
-  if (!canWrite(ctx) || !command) return;
+  if (!command || !canWrite(ctx, command.name === "compact" ? "compact" : "prompt")) return;
   ctx.record.promptRecall?.history.resetNavigation();
   ctx.record.draft.text = `/${command.name} `; ctx.record.draft.version++;
   dismissedCommands = null; restoreDraft(); $("prompt").focus();
@@ -1058,7 +1070,7 @@ function renderThinking(ctx) {
     const option = element("option", "", `Thinking: ${level}`);
     option.value = level; option.selected = level === currentLevel; root.append(option);
   }
-  root.disabled = !canWrite(ctx, "set_thinking_level") || ctx?.state.isStreaming || ctx?.state.isCompacting
+  root.disabled = !canWrite(ctx, "set_thinking_level") || ctx?.state.isStreaming || isCompacting(ctx)
     || ctx?.modelBusy || ctx?.thinkingBusy || catalog?.loading || !levels.length || (levels.length === 1 && levels[0] === currentLevel);
   root.title = catalog?.error || (catalog?.loading ? "Loading this model's supported thinking levels" : "Reasoning effort for the current model");
 }
@@ -1492,7 +1504,9 @@ function renderMessages() {
     const article = element("article", `message ${message.role === "user" ? "user" : "assistant"}`);
     article.dataset.messageKey = `${message.role}:${index}`;
     const header = element("div", "message-header");
-    header.append(element("span", "avatar", message.role === "user" ? "u" : message.role === "bashExecution" ? "!" : "pi"), element("span", "", message.role === "user" ? "You" : message.role === "assistant" ? "Pi agent" : message.role === "bashExecution" ? "Shell" : message.role || "Context"));
+    const speaker = message.role === "user" ? "You" : message.role === "assistant" ? "Pi agent"
+      : message.role === "bashExecution" ? "Shell" : message.role === "compactionSummary" ? "Compaction summary" : message.role || "Context";
+    header.append(element("span", "avatar", message.role === "user" ? "u" : message.role === "bashExecution" ? "!" : "pi"), element("span", "", speaker));
     if (message.role === "assistant" && message.model) {
       const model = element("span", "message-model", `${message.model}${message.provider ? ` / ${message.provider}` : ""}`);
       model.title = message.responseModel ? `Response model: ${message.responseModel}` : model.textContent;
@@ -1719,6 +1733,7 @@ function applyMeta(ctx, meta) {
     renderMessages();
   }
   ctx.meta = meta;
+  if (ctx.record.compactionRequest) reconcileCompaction(ctx);
   const index = sessions.findIndex((session) => session.id === ctx.id);
   if (index >= 0) sessions[index] = meta;
   renderApprovals(ctx); renderSessions();
@@ -1880,7 +1895,7 @@ function handleSessionEvent(ctx, event) {
       showNotice(event.error || "The agent process has ended. Resume a saved session to continue.", true);
       ctx.streamController.abort(); updateControls();
     }
-  } else if (type === "response" && ["set_model", "cycle_model", "set_thinking_level", "cycle_thinking_level", "set_session_name", "abort", "abort_bash", "bash", "prompt", "steer", "follow_up", "clear_queue"].includes(event.command)) {
+  } else if (type === "response" && ["set_model", "cycle_model", "set_thinking_level", "cycle_thinking_level", "set_session_name", "abort", "abort_bash", "bash", "compact", "prompt", "steer", "follow_up", "clear_queue"].includes(event.command)) {
     if (["set_model", "cycle_model", "set_thinking_level", "cycle_thinking_level"].includes(event.command)) ctx.stateRevision++;
     if (["set_model", "cycle_model"].includes(event.command)) ctx.thinkingCatalog = null;
     if (["bash", "abort_bash"].includes(event.command)) ctx.bash = null;
@@ -2534,6 +2549,51 @@ $("subagent-cap").addEventListener("input", () => $("subagent-cap").setCustomVal
 $("reset-subagent-cap").addEventListener("click", () => runSettingsCommand("agentbox-subagents", "reset"));
 $("show-subagent-cap").addEventListener("click", () => runSettingsCommand("agentbox-subagents"));
 
+function clearCompactionDraft(ctx, version) {
+  const draft = ctx.record.draft;
+  if (draft.version !== version) return;
+  draft.text = ""; draft.images = []; draft.version++;
+  ctx.record.promptRecall?.history.resetNavigation();
+  if (current?.record === ctx.record) restoreDraft();
+}
+function reconcileCompaction(ctx) {
+  const pending = ctx.record.compactionRequest, outcome = ctx.meta.compactRpc;
+  if (!pending) return;
+  if (pending.nativeId !== ctx.meta.nativeSessionId) { delete ctx.record.compactionRequest; return; }
+  if (pending.id !== outcome?.id || !["succeeded", "failed", "aborted"].includes(outcome.status)) return;
+  delete ctx.record.compactionRequest;
+  if (outcome.status === "succeeded") clearCompactionDraft(ctx, pending.version);
+  if (outcome.status === "failed" && typeof outcome.error === "string") {
+    ctx.record.notice = { message: outcome.error, error: true };
+    if (active(ctx)) showNotice(outcome.error, true);
+  }
+}
+async function submitCompaction(ctx, command, version) {
+  const ownEpoch = epoch, nativeId = ctx.meta.nativeSessionId;
+  // getRandomValues works on the private HTTP installations we support too.
+  const id = `compact-${Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, "0")).join("")}`;
+  const sameConversation = () => ownEpoch === epoch && ctx.meta.nativeSessionId === nativeId
+    && (current?.record !== ctx.record || current.meta.nativeSessionId === nativeId);
+  delete ctx.record.compactionRequest;
+  ctx.record.notice = null; showNotice("");
+  ctx.record.sending = true; ctx.record.compactionSending = true; updateControls();
+  try {
+    await rpc(ctx, { ...command, id }, true, nativeId);
+    if (sameConversation()) clearCompactionDraft(ctx, version);
+  } catch (error) {
+    if (!sameConversation()) return;
+    const target = current?.record === ctx.record ? current : null;
+    if (!error.status || error.status >= 500) {
+      ctx.record.compactionRequest = { id, nativeId, version };
+      if (target) reconcileCompaction(target);
+    } else if (target) report(error, target, { write: true, command: "compact" });
+    else ctx.record.notice = { message: error.message, error: true };
+  } finally {
+    ctx.record.sending = false; ctx.record.compactionSending = false;
+    if (sameConversation() && current?.record === ctx.record) { updateControls(); requestRefresh(current); }
+  }
+}
+
 $("composer").addEventListener("submit", async (event) => {
   event.preventDefault();
   const ctx = current;
@@ -2566,7 +2626,17 @@ $("composer").addEventListener("submit", async (event) => {
     }
     return;
   }
-  if (!canWrite(ctx)) return;
+  const compact = compactCommand(text);
+  if (compact) {
+    if (attachments.length) { showNotice("Remove attachments before compacting the conversation.", true); return; }
+    if (ctx.meta.compactAllowed !== true || !canWrite(ctx, "compact")) {
+      showNotice("Manual compaction is unavailable for this session or access token. Nothing was sent.", true); return;
+    }
+    if (!canCompact(ctx)) { showNotice("Wait for Pi to finish its current work before compacting.", true); return; }
+    await submitCompaction(ctx, compact, version);
+    return;
+  }
+  if (!canWrite(ctx) || isCompacting(ctx)) return;
   const bang = bangCommand(text);
   if (bang) {
     if (!bang.command) { showNotice("Type a shell command after ! (or !! to hide output from the model).", true); return; }
@@ -2672,7 +2742,7 @@ $("stop").addEventListener("click", async () => {
 });
 $("model").addEventListener("change", async () => {
   const ctx = current;
-  if (!canWrite(ctx, "set_model") || ctx.modelBusy || ctx.thinkingBusy || ctx.state.isStreaming) return;
+  if (!canWrite(ctx, "set_model") || ctx.modelBusy || ctx.thinkingBusy || ctx.state.isStreaming || isCompacting(ctx)) return;
   const [provider, modelId] = JSON.parse($("model").value);
   ctx.modelBusy = true; ctx.stateRevision++; ctx.thinkingCatalog = null; updateControls();
   try { await rpc(ctx, { type: "set_model", provider, modelId }, true); if (active(ctx)) requestRefresh(ctx); }
@@ -2681,7 +2751,7 @@ $("model").addEventListener("change", async () => {
 });
 $("thinking-level").addEventListener("change", async () => {
   const ctx = current, level = $("thinking-level").value;
-  if (!canWrite(ctx, "set_thinking_level") || ctx.modelBusy || ctx.thinkingBusy || ctx.state.isStreaming || ctx.state.isCompacting
+  if (!canWrite(ctx, "set_thinking_level") || ctx.modelBusy || ctx.thinkingBusy || ctx.state.isStreaming || isCompacting(ctx)
     || ctx.thinkingCatalog?.key !== thinkingModelKey(ctx.meta, ctx.state) || !ctx.thinkingCatalog.levels.includes(level)) return;
   ctx.thinkingBusy = true; ctx.stateRevision++; updateControls();
   try {

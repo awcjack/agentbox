@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import vm from "node:vm";
 import { canNavigatePromptHistory, createPromptHistory } from "./prompt-history.mjs";
-import { archiveCommand, bangCommand, downloadCommand, commandQuery, commandSuggestions } from "./commands.mjs";
+import { archiveCommand, bangCommand, compactCommand, downloadCommand, commandQuery, commandSuggestions } from "./commands.mjs";
 import { attachmentMessage, uploadAttachments } from "./attachments.mjs";
 
 // Execute the app's actual functions and registered listeners, not copies of the
@@ -63,9 +63,9 @@ function harness(messages = [], request = async () => ({ data: {} })) {
   };
   const h = {
     $, current: context("one", messages), epoch: 1, token: "test-only", readOnly: false,
-    auth: new AbortController(), TextEncoder,
+    auth: new AbortController(), TextEncoder, crypto,
     canNavigatePromptHistory, createPromptHistory,
-    archiveCommand, bangCommand, downloadCommand, commandQuery, commandSuggestions,
+    archiveCommand, bangCommand, compactCommand, downloadCommand, commandQuery, commandSuggestions,
     attachmentMessage, uploadAttachments,
     commandItems: [], commandIndex: 0, commandKey: "", dismissedCommands: null,
     calls: [], errors: [], notices: [], refreshes: 0, submissions: 0,
@@ -96,7 +96,7 @@ function harness(messages = [], request = async () => ({ data: {} })) {
     ["function hideCommandSuggestions(", "const compactHeader"],
     ["function promptHistory(", "function renderApprovals("],
   ]) vm.runInContext(section(start, end), h);
-  vm.runInContext(section('$("composer").addEventListener("submit"', '$("stop").addEventListener'), h);
+  vm.runInContext(section('function clearCompactionDraft(', '$("stop").addEventListener'), h);
   h.restoreDraft();
   return {
     h, $,
@@ -116,6 +116,70 @@ function pendingHarness(messages = []) {
   const result = harness(messages, () => { started.resolve(); return response.promise; });
   return { ...result, response, started: started.promise };
 }
+
+test("web /compact sends only a native, identity-bound RPC and does not enter prompt recall", async () => {
+  const { h, type, submit } = harness();
+  h.current.meta.compactAllowed = true;
+  await type("/comp");
+  assert.deepEqual(Array.from(h.commandItems, (entry) => entry.name), ["compact"]);
+  await type("/compact focus on tests");
+  await submit();
+  assert.equal(h.calls.length, 1);
+  const [call] = h.calls;
+  assert.deepEqual({ ...call.body, id: undefined }, { id: undefined, type: "compact", customInstructions: "focus on tests" });
+  assert.match(call.body.id, /^compact-[a-f0-9]{32}$/);
+  assert.equal(call.nativeSessionId, "native-one");
+  assert.equal(h.current.record.draft.text, "");
+  assert.equal(h.current.record.promptRecall?.history, undefined);
+});
+
+test("web /compact never falls through to prompt or uploads when unavailable, busy, or given attachments", async () => {
+  for (const mode of ["disabled", "streaming", "compacting", "pending compact RPC", "queued", "shell", "attachment"]) {
+    const { h, type, submit } = harness();
+    h.current.meta.compactAllowed = mode !== "disabled";
+    if (mode === "streaming") h.current.state.isStreaming = true;
+    if (mode === "compacting") h.current.state.isCompacting = true;
+    if (mode === "pending compact RPC") h.current.meta.compacting = true;
+    if (mode === "queued") h.current.state.pendingMessageCount = 1;
+    if (mode === "shell") h.current.bash = { running: true };
+    if (mode === "attachment") h.current.record.draft.images = [{ name: "x.png", data: "fixture", mimeType: "image/png" }];
+    await type("/compact");
+    await submit();
+    assert.equal(h.calls.length, 0, mode);
+    assert.equal(h.current.record.draft.text, "/compact", mode);
+    assert.ok(h.notices.some(Boolean), mode);
+  }
+});
+
+test("ambiguous compaction is reconciled only by the matching Pi result, without retry or clearing edits", async () => {
+  for (const status of ["succeeded", "failed", "aborted"]) {
+    const { h, type, submit } = harness([], async () => { throw Object.assign(new Error("RPC timeout"), { status: 504 }); });
+    const ctx = h.current;
+    ctx.meta.compactAllowed = true;
+    await type("/compact");
+    await submit();
+    assert.equal(h.calls.length, 1);
+    const { id } = h.calls[0].body;
+    assert.equal(ctx.record.compactionRequest.id, id);
+    assert.equal(ctx.record.draft.text, "/compact");
+    ctx.meta.compactRpc = { id: "different-request", status: "succeeded" };
+    h.reconcileCompaction(ctx);
+    assert.equal(ctx.record.compactionRequest.id, id);
+    if (status === "succeeded") await type("typed while Pi finished");
+    ctx.meta.compactRpc = { id, status, error: "Fixture summary failed" };
+    h.reconcileCompaction(ctx);
+    assert.equal(ctx.record.compactionRequest, undefined);
+    assert.equal(ctx.record.draft.text, status === "succeeded" ? "typed while Pi finished" : "/compact");
+    assert.equal(h.notices.includes("Fixture summary failed"), status === "failed");
+    assert.equal(h.calls.length, 1);
+  }
+  const { h, type, submit } = harness([], async () => { throw Object.assign(new Error("RPC timeout"), { status: 504 }); });
+  h.current.meta.compactAllowed = true;
+  await type("/compact"); await submit();
+  h.current.meta.compactRpc = { id: h.calls[0].body.id, status: "succeeded" };
+  h.reconcileCompaction(h.current);
+  assert.equal(h.current.record.draft.text, "");
+});
 
 // These assertions go through the installed keydown listener (including slash
 // completion priority), actual restoreDraft, and the imported history helper.

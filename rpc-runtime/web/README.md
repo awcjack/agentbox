@@ -47,6 +47,20 @@ its first `get_messages` response.
 Browser regression: `node web/browser-smoke.mjs --cache` verifies desktop/mobile
 history-read counts, missed messages, live partial replay and full-snapshot fallbacks.
 
+## Conversation compaction
+
+Type **`/compact`** or pick it from the slash-command menu, then optionally add
+instructions for the summary. The command requires an idle session, write access,
+and a profile that allows Pi's native `compact` RPC. It does not send a chat
+prompt, use prompt history, or upload attachments. Pi may call a model to create
+the summary; the original session entries are preserved in JSON export.
+
+The activity line reports whether compaction finished, failed, or was cancelled,
+including automatic compaction. A manual command can outlast the HTTP timeout.
+Pi Web waits for a matching result via session refresh without issuing the
+command again. If the outcome cannot be confirmed, inspect the conversation
+before trying again. A completed summary appears as **Compaction summary**.
+
 ## Retry and interrupted-tool status
 
 Provider retry events have a separate live status: **Retrying 1/3**, recovery,

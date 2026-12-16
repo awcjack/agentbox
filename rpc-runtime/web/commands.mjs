@@ -16,6 +16,24 @@ export function archiveCommand(text) {
   return typeof text === "string" && /^\/archive\s*$/.test(text);
 }
 
+// The interactive /compact is not in Pi's get_commands catalog. It must be
+// sent as its own RPC command, never through prompt/template expansion.
+export function compactCommand(text) {
+  if (typeof text !== "string" || !/^\/compact(?:\s|$)/.test(text)) return null;
+  const customInstructions = text.slice("/compact".length).trim();
+  return customInstructions ? { type: "compact", customInstructions } : { type: "compact" };
+}
+
+// Only authoritative Pi outcomes can turn an uncertain write into a result.
+export function compactionActivity({ busy, uncertain, outcome }) {
+  if (busy) return "Compacting conversation...";
+  if (uncertain) return "Compaction unconfirmed. Nothing was retried.";
+  if (outcome === "succeeded") return "Last compaction: completed";
+  if (outcome === "failed") return "Last compaction: failed";
+  if (outcome === "aborted") return "Last compaction: cancelled";
+  return "";
+}
+
 // Frontend-only file download: the entire argument is one literal absolute
 // path, not shell syntax. Recognized invalid commands must never reach Pi.
 export function downloadCommand(text) {
@@ -40,7 +58,7 @@ export function commandQuery(text, start = text.length, end = start) {
   return null;
 }
 
-export function commandSuggestions(text, commands) {
+export function commandSuggestions(text, commands, { compactAllowed = false } = {}) {
   if (commandQuery(text) === null) return [];
   const query = text.slice(1).toLowerCase();
   const known = new Map();
@@ -53,8 +71,12 @@ export function commandSuggestions(text, commands) {
     name: "download",
     description: "Download one file by full workspace path (no model prompt or shell command).",
   });
+  if (compactAllowed) known.set("compact", {
+    name: "compact",
+    description: "Summarize older conversation context. Optionally add summary instructions.",
+  });
   for (const command of Array.isArray(commands) ? commands.slice(0, 2000) : []) {
-    if (!command || typeof command.name !== "string" || !/^[A-Za-z0-9_:/.-]{1,200}$/.test(command.name)) continue;
+    if (!command || typeof command.name !== "string" || !/^[A-Za-z0-9_:/.-]{1,200}$/.test(command.name) || command.name === "compact") continue;
     if (!known.has(command.name)) known.set(command.name, {
       name: command.name,
       description: typeof command.description === "string" ? command.description.slice(0, 300) : "",

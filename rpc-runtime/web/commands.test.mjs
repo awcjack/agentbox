@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { archiveCommand, bangCommand, downloadCommand, commandQuery, commandSuggestions } from "./commands.mjs";
+import { archiveCommand, bangCommand, compactCommand, compactionActivity, downloadCommand, commandQuery, commandSuggestions } from "./commands.mjs";
 
 test("bangCommand parses OpenCode-style ! and !! prefixes", () => {
   assert.deepEqual(bangCommand("!ls -la"), { command: "ls -la", excludeFromContext: false });
@@ -29,6 +29,27 @@ test("archiveCommand matches exact /archive only", () => {
   assert.equal(archiveCommand("archive"), false);
   assert.equal(archiveCommand(" /archive"), false);
   assert.equal(archiveCommand(null), false);
+});
+
+test("manual compaction maps to the native RPC and is suggested only with profile support", () => {
+  assert.deepEqual(compactCommand("/compact"), { type: "compact" });
+  assert.deepEqual(compactCommand("/compact  focus on tests\nand decisions "),
+    { type: "compact", customInstructions: "focus on tests\nand decisions" });
+  for (const text of ["/compactness", "/skill:compact", "text /compact", null]) assert.equal(compactCommand(text), null);
+  const catalog = [{ name: "compact", description: "Not the built-in RPC" }];
+  assert.deepEqual(commandSuggestions("/comp", catalog), []);
+  const [item] = commandSuggestions("/comp", catalog, { compactAllowed: true });
+  assert.equal(item.name, "compact");
+  assert.match(item.description, /Summarize older conversation context/);
+});
+
+test("compaction activity distinguishes running, ambiguous, and known outcomes", () => {
+  assert.match(compactionActivity({ busy: true, uncertain: true }), /Compacting/);
+  assert.match(compactionActivity({ uncertain: true, outcome: "succeeded" }), /unconfirmed.*Nothing was retried/);
+  for (const [outcome, label] of [["succeeded", "completed"], ["failed", "failed"], ["aborted", "cancelled"]]) {
+    assert.equal(compactionActivity({ outcome }), `Last compaction: ${label}`);
+  }
+  assert.equal(compactionActivity({}), "");
 });
 
 test("downloadCommand handles one absolute literal path without shell expansion", () => {
