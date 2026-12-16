@@ -887,6 +887,32 @@ completion also expires remaining associated cards. Identity metadata only
 controls display and cleanup; it never authorizes tool execution. These pipes
 separate control traffic from model output, not from arbitrary same-UID code.
 
+## Compaction
+
+Manual compaction uses `POST /v1/sessions/:id/rpc` with `type: "compact"`,
+optional `customInstructions`, and `sessions:write` plus the usual profile and
+native-session checks. It is not a `prompt`. To avoid aborting active work the
+runtime rejects a known active run, queue, dialog, or unresolved write. While the
+manual command is outstanding, read RPCs and `abort` remain available subject to
+the profile's allowlist.
+
+A `504 pi_timeout` is not cancellation or failure. The runtime keeps one
+outstanding `compact` correlation per session, resolves it from Pi's own reply,
+and never resends it. `GET /v1/sessions/:id` exposes profile `compactAllowed`,
+`compacting`, and `lastCompaction` (`succeeded`, `failed`, `aborted`, or `null`).
+For web-format request IDs (`compact-` followed by 32 lowercase hex digits), it
+also exposes the latest manual `compactRpc` ID and status so the web UI can
+reconcile after a timeout or reconnect without relying on event replay. This is
+live-process metadata, not persistent history or a general write ledger.
+
+Pi can also compact before acknowledging `prompt`. Only one prompt may await
+acknowledgment per session; this does not block a follow-up after acceptance.
+Session detail reports `promptPending` and, for `prompt-` plus 32 lowercase hex
+digits, the latest `promptRpc` (`pending`, `accepted`, `failed` or `unknown`).
+A late matching reply settles that guard, never other uncertain writes. Neither
+compaction success nor idle implies acceptance. `truncated` identifies a latest
+assistant length stop even if Pi omits the attempt from its model context.
+
 ## Conversation actions
 
 `GET /v1/sessions/:id/conversation` requires `sessions:read` and returns

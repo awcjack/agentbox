@@ -33,6 +33,7 @@ function classify(error) {
   if (/retry cancelled/i.test(message)) errorKind = 'cancelled';
   else if (/quota|billing|insufficient[_ ]credits/i.test(message)) errorKind = 'quota';
   else if (/context.{0,40}(?:overflow|exceed|too (?:large|long)|limit)|too many tokens/i.test(message)) errorKind = 'context_overflow';
+  else if (/output token limit reached|incomplete\.max_output_tokens/i.test(message)) errorKind = 'output_limit';
   else if (/rate[ _-]?limit|too many requests/i.test(message)) errorKind = 'rate_limit';
   else if (/timeout|timed out/i.test(message)) errorKind = 'timeout';
   else if (/websocket/i.test(message)) errorKind = 'websocket';
