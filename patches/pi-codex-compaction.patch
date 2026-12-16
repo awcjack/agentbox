@@ -1,0 +1,81 @@
+--- a/packages/ai/src/utils/estimate.ts
++++ b/packages/ai/src/utils/estimate.ts
+@@ -44,13 +44,17 @@
+ }
+ 
+ export function estimateMessageTokens(message: Message): number {
++	return estimateMessageWithTools(message, CHARS_PER_TOKEN);
++}
++
++function estimateMessageWithTools(message: Message, toolCharsPerToken: number): number {
+ 	let chars = 0;
+ 
+ 	if (message.role === "system") {
+ 		return (
+ 			estimateTextTokens(getSystemMessageText(message)) +
+-			estimateToolsTokens(message.toolsAdded) +
+-			estimateToolsTokens(message.toolsRemoved)
++			estimateToolsTokens(message.toolsAdded, toolCharsPerToken) +
++			estimateToolsTokens(message.toolsRemoved, toolCharsPerToken)
+ 		);
+ 	}
+ 	if (message.role === "user") return estimateTextAndImageContentTokens(message.content);
+@@ -94,7 +98,10 @@
+ 	return usageInfo;
+ }
+ 
+-export function estimateContextTokens(context: TranscriptContext | readonly Message[]): ContextUsageEstimate {
++export function estimateContextTokens(
++	context: TranscriptContext | readonly Message[],
++	unmeasuredToolCharsPerToken = CHARS_PER_TOKEN,
++): ContextUsageEstimate {
+ 	const messages = "messages" in context ? context.messages : context;
+ 	const usageInfo = getLastAssistantUsageInfo(messages);
+ 	if (usageInfo) {
+@@ -107,11 +114,11 @@
+ 	}
+ 
+ 	let tokens = 0;
+-	for (const message of messages) tokens += estimateMessageTokens(message);
++	for (const message of messages) tokens += estimateMessageWithTools(message, unmeasuredToolCharsPerToken);
+ 	return { tokens, usageTokens: 0, trailingTokens: tokens, lastUsageIndex: null };
+ }
+ 
+-function estimateToolsTokens(tools: readonly unknown[] | undefined): number {
++function estimateToolsTokens(tools: readonly unknown[] | undefined, charsPerToken: number): number {
+ 	if (!tools || tools.length === 0) return 0;
+-	return estimateTextTokens(safeJsonStringify(tools));
++	return Math.ceil(safeJsonStringify(tools).length / charsPerToken);
+ }
+--- a/packages/ai/src/api/simple-options.ts
++++ b/packages/ai/src/api/simple-options.ts
+@@ -25,7 +25,11 @@
+ /** Fit maxTokens into the context window, leaving room for the input being counted higher than estimated. */
+ export function clampMaxTokensToContext(model: Model<Api>, context: TranscriptContext, maxTokens: number): number {
+ 	if (model.contextWindow <= 0) return Math.max(MIN_MAX_TOKENS, maxTokens);
+-	const input = estimateContextTokens(context).tokens;
++	// Compaction invalidates the retained assistant's usage. Match the coding
++	// agent's 4 chars/token for unmeasured Codex tool JSON: using the prose
++	// ratio for large schemas can clamp the first answer to the API minimum.
++	// Keep measured prefixes, trailing estimates and both safety margins intact.
++	const input = estimateContextTokens(context, model.api === "openai-codex-responses" ? 4 : undefined).tokens;
+ 	const margin = Math.max(CONTEXT_SAFETY_TOKENS, Math.ceil(input * CONTEXT_SAFETY_RATIO));
+ 	let room = model.contextWindow - input - margin;
+ 	if (room < MIN_OUTPUT_WITH_RATIO_MARGIN) {
+--- a/packages/coding-agent/src/core/agent-session.ts
++++ b/packages/coding-agent/src/core/agent-session.ts
+@@ -3352,6 +3352,14 @@
+ 			const pathEntries = this.sessionManager.getBranch();
+ 			const preparation = prepareCompaction(pathEntries, settings);
+ 			if (!preparation) {
++				// Recovery has already omitted the failed attempt from the projection.
++				// Do not silently settle or retry against the same unchanged context.
++				if (willRetry) {
++					const errorMessage = "Response recovery failed: nothing left to compact. Reduce context or use a larger-context model.";
++					const failure = { reason, errorMessage, aborted: false, willRetry: false };
++					this._emit({ type: "compaction_end", result: undefined, ...failure });
++					await this._emitSessionCompactFailed({ ...failure, fromExtension: false });
++				}
+ 				return false;
+ 			}
+ 

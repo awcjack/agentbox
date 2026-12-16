@@ -20,6 +20,14 @@ catalogs before initial model selection, using Pi's persisted cache, four-hour
 TTL, ETags, offline policy and bounded requests. Codex Work mirrors the native
 catalog; user overrides retain precedence.
 
+`patches/pi-codex-compaction.patch` aligns the Codex fallback estimate for tool
+JSON with Pi Agent's four characters per token when there is no valid usage
+measurement (notably just after compaction). Text estimates, measured prefixes,
+output caps and safety margins are unchanged. This is still an estimate, not a
+tokenizer. If overflow recovery has nothing left to summarize, Pi reports a
+failure instead of silently settling. `pi-codex-accounts-test` runs the offline
+`tests/pi-compaction.mjs` regression against the packaged request builder.
+
 ## Evaluate and build Pi
 
 The full-flake check is for Linux. On macOS, skip that line: the unrelated host

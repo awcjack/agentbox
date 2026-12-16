@@ -55,6 +55,7 @@
               ./patches/pi-startup-provider-refresh.patch
               ./patches/pi-rpc-model-refresh.patch
               ./patches/pi-public-openai-catalogs.patch
+              ./patches/pi-codex-compaction.patch
             ];
           });
       opencodePackageFor =
