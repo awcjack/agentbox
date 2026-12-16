@@ -57,6 +57,7 @@ test('error classification emits fixed categories only, including sanitized retr
     ['Retry cancelled: authorization fake-secret', 'cancelled'],
     ['billing quota exhausted: private prompt', 'quota'],
     ['Context window exceeded: private content', 'context_overflow'],
+    ['Output token limit reached: private response', 'output_limit'],
     ['rate_limit: private provider', 'rate_limit'], ['request timed out: private URL', 'timeout'],
     ['ECONNRESET: private URL', 'connection'], ['WebSocket error: private text', 'websocket'],
     ['AUTH fake-secret prompt private', 'unknown'], [{ message: 'billing' }, 'unknown'],

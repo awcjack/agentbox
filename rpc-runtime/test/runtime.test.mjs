@@ -1326,6 +1326,49 @@ test("a pending write excludes conversation changes, including after write timeo
   assert.equal((await f.act()).body.error.code, "conversation_busy");
 });
 
+test("automatic preflight compaction: a late prompt reply releases the write guard without replay", async (t) => {
+  const f = await conversationFixture(t, { limits: { maxRecordBytes: 64 * 1024, commandTimeoutMs: 75 } });
+  const path = `/v1/sessions/${f.id}`;
+  const details = async () => (await request(f.baseUrl, path)).body.session;
+  const rpc = (body) => request(f.baseUrl, `${path}/rpc`, { method: "POST", body });
+  const id = `prompt-${"d".repeat(32)}`;
+  const prompt = rpc({ type: "prompt", id, message: "fixture" });
+  await waitForInput(f.source, /fixture/);
+  f.source.output({ type: "compaction_start", reason: "threshold" });
+  assert.equal((await prompt).response.status, 504);
+  assert.equal((await details()).promptPending, true);
+  assert.deepEqual((await details()).promptRpc, { id, status: "pending" });
+  assert.equal((await rpc({ type: "prompt", message: "duplicate" })).body.error.code, "prompt_pending");
+  assert.equal((await rpc({ type: "get_state", id })).body.error.code, "duplicate_command_id");
+  f.source.output({ type: "compaction_end", reason: "threshold", result: { summary: "done" } });
+  f.source.output({ type: "response", command: "prompt", id: "other", success: true });
+  assert.equal((await details()).activity, "running", "preflight still awaits acknowledgment");
+  assert.equal((await f.act()).body.error.code, "conversation_busy");
+  f.source.output({ type: "response", command: "prompt", id, success: true });
+  assert.deepEqual((await details()).promptRpc, { id, status: "accepted" });
+  assert.equal((await request(f.baseUrl, f.route)).response.status, 200);
+  assert.equal(f.source.input.match(/"type":"prompt"/g).length, 1);
+  const second = `prompt-${"e".repeat(32)}`;
+  assert.equal((await rpc({ type: "prompt", id: second, message: "second" })).response.status, 504);
+  f.runtime.sessions.get(f.id).uncertainWrite = true;
+  f.source.output({ type: "response", command: "prompt", id: second, success: false, error: "Not accepted" });
+  assert.deepEqual((await details()).promptRpc, { id: second, status: "failed", error: "Not accepted" });
+  assert.equal((await f.act()).body.error.code, "conversation_busy", "unrelated write uncertainty remains");
+});
+
+test("truncation survives recovery omission and idle until another assistant response", async (t) => {
+  const { baseUrl, children } = await fixture(t);
+  const id = await createSession(baseUrl), child = children[0];
+  const details = async () => (await request(baseUrl, `/v1/sessions/${id}`)).body.session;
+  child.output({ type: "message_end", message: { role: "assistant", stopReason: "length", content: [{ type: "thinking", thinking: "" }] } });
+  child.output({ type: "compaction_end", reason: "overflow", willRetry: false, errorMessage: "Nothing left to compact" });
+  child.output({ type: "agent_settled" });
+  child.output({ type: "response", command: "get_messages", success: true, data: { messages: [] } });
+  assert.equal((await details()).truncated, true);
+  child.output({ type: "message_end", message: { role: "assistant", stopReason: "stop", content: "answer" } });
+  assert.equal((await details()).truncated, false);
+});
+
 test("unpersisted history and capacity limits fail without stopping the source", async (t) => {
   const f = await conversationFixture(t);
   await writeFile(f.path, "corrupt\n");

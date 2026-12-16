@@ -889,6 +889,8 @@ class Session extends EventEmitter {
     this.agentQueued = false;
     this.lastCompaction = null;
     this.compactRpc = null;
+    this.promptRpc = null;
+    this.truncated = false;
     this.revision = 0;
 
     const args = ["--mode", "rpc"];
@@ -1015,7 +1017,7 @@ class Session extends EventEmitter {
       activity: this.status !== "running" ? this.status
         : [...this.pendingUi.values()].some(({ request }) => ["confirm", "select"].includes(request.method)) ? "waiting_action"
         : this.pendingUi.size ? "waiting_reply"
-        : this.agentBusy || this.agentCompacting || this.compactRpc?.status === "pending" ? "running"
+        : this.agentBusy || this.agentCompacting || this.compactRpc?.status === "pending" || this.promptRpc?.status === "pending" ? "running"
         : !this.agentReady ? "starting" : "idle",
       createdAt: new Date(this.createdAt).toISOString(),
       lastActivityAt: new Date(this.lastActivityAt).toISOString(),
@@ -1025,6 +1027,12 @@ class Session extends EventEmitter {
     if (includeStderr) {
       result.stderr = this.stderr.text();
       result.lastCompaction = this.lastCompaction;
+      result.truncated = this.truncated;
+      result.promptPending = this.promptRpc?.status === "pending";
+      if (this.promptRpc?.nativeId === this.nativeSessionId && /^prompt-[a-f0-9]{32}$/.test(this.promptRpc.key)) {
+        const { key: id, status, error } = this.promptRpc;
+        result.promptRpc = { id, status, ...(error ? { error } : {}) };
+      }
       result.compacting = this.agentCompacting || this.compactRpc?.status === "pending";
       if (this.compactRpc && /^compact-[a-f0-9]{32}$/.test(this.compactRpc.key)) {
         const { key: id, status, error } = this.compactRpc;
@@ -1128,6 +1136,12 @@ class Session extends EventEmitter {
     if (record.type !== "response") this.revision++;
     if (["agent_start", "auto_retry_start", "auto_compaction_start"].includes(record.type)) this.agentBusy = true;
     if (record.type === "agent_settled") this.agentBusy = false;
+    // Pi may omit an unsuccessful recovery attempt from get_messages. Keep
+    // the stop reason until a subsequent response supersedes it, even on SSE reset.
+    if (record.type === "message_end" && record.message?.role === "assistant") {
+      this.truncated = record.message.stopReason === "length";
+      if (this.truncated) this.diagnose("assistant_error", { hadError: true, error: "Output token limit reached" });
+    }
     if (record.type === "compaction_start") {
       this.agentCompacting = true;
       this.lastCompaction = null;
@@ -1141,7 +1155,10 @@ class Session extends EventEmitter {
     }
     if (record.type === "response" && record.command === "get_state" && record.success && record.data) {
       if (typeof record.data.sessionName === "string") this.name = record.data.sessionName;
-      if (NATIVE_SESSION_ID_RE.test(record.data.sessionId ?? "")) this.nativeSessionId = record.data.sessionId;
+      if (NATIVE_SESSION_ID_RE.test(record.data.sessionId ?? "") && record.data.sessionId !== this.nativeSessionId) {
+        this.nativeSessionId = record.data.sessionId;
+        this.truncated = false;
+      }
       if (Number.isSafeInteger(record.data.pendingMessageCount)) this.agentQueued = record.data.pendingMessageCount > 0;
     }
     if (record.type === "queue_update") this.agentQueued = Boolean(record.steering?.length || record.followUp?.length);
@@ -1210,12 +1227,18 @@ class Session extends EventEmitter {
     const key = String(record.id);
     const pending = this.pending.get(key);
     const compactRpc = this.compactRpc?.status === "pending" && this.compactRpc.key === key ? this.compactRpc : null;
-    if (!pending && !compactRpc) {
+    const promptRpc = this.promptRpc?.status === "pending" && this.promptRpc.key === key ? this.promptRpc : null;
+    if (!pending && !compactRpc && !promptRpc) {
       if (this.lateReads.get(key) === record.command) this.lateReads.delete(key);
       return;
     }
-    if (record.command !== (pending?.command ?? "compact")) {
+    if (record.command !== (pending?.command ?? (promptRpc ? "prompt" : "compact"))) {
       return this.protocolFailure(new Error("Pi RPC response command did not match its request"));
+    }
+    if (promptRpc) {
+      if (typeof record.success !== "boolean") return this.protocolFailure(new Error("Invalid Pi prompt acknowledgment"));
+      promptRpc.status = record.success ? "accepted" : "failed";
+      if (!record.success && typeof record.error === "string") promptRpc.error = record.error.slice(0, 500);
     }
     if (compactRpc) {
       compactRpc.status = record.success === true ? "succeeded" : compactRpc.aborted ? "aborted" : "failed";
@@ -1272,6 +1295,7 @@ class Session extends EventEmitter {
     this.pending.clear();
     this.lateReads.clear();
     if (this.compactRpc?.status === "pending") this.compactRpc.status = "unknown";
+    if (this.promptRpc?.status === "pending") this.promptRpc.status = "unknown";
     for (const entry of this.pendingUi.values()) clearTimeout(entry.timer);
     this.pendingUi.clear();
     for (const client of this.clients) client.end();
@@ -1293,6 +1317,9 @@ class Session extends EventEmitter {
     if (HARD_FORBIDDEN_COMMANDS.has(command.type) || (!restoring && !this.profile.allowedCommands.has(command.type))) {
       throw new HttpError(403, "command_forbidden", `RPC command ${command.type} is forbidden`);
     }
+    if (this.promptRpc?.status === "pending" && ["prompt", "compact"].includes(command.type)) {
+      throw new HttpError(409, "prompt_pending", "Wait for Pi to acknowledge the previous prompt.");
+    }
     if ((this.compactRpc?.status === "pending" && !READ_COMMANDS.has(command.type) && command.type !== "abort")
       || (command.type === "compact" && (this.agentBusy || this.agentCompacting || this.agentQueued || this.pendingUi.size
         || this.uncertainWrite || [...this.pending.values()].some(({ command }) => !READ_COMMANDS.has(command))))) {
@@ -1310,7 +1337,8 @@ class Session extends EventEmitter {
     const generated = command.id === undefined;
     const id = generated ? `runtime-${this.uuid()}` : command.id;
     const key = String(id);
-    if (this.pending.has(key) || this.lateReads.has(key) || (this.compactRpc?.status === "pending" && this.compactRpc.key === key)) {
+    if (this.pending.has(key) || this.lateReads.has(key) || (this.compactRpc?.status === "pending" && this.compactRpc.key === key)
+      || (this.promptRpc?.status === "pending" && this.promptRpc.key === key)) {
       throw new HttpError(409, "duplicate_command_id", "RPC command id is already pending");
     }
     const forwarded = generated ? { ...command, id } : command;
@@ -1320,8 +1348,11 @@ class Session extends EventEmitter {
     if (command.type === "prompt") this.defaultsAuthority?.command(command.message);
     else if (!READ_COMMANDS.has(command.type)) this.defaultsAuthority?.clear();
     this.touch();
-    // Compact is a single long-running RPC. Keep its identity after the HTTP
-    // deadline so a late Pi reply can settle it without retrying the command.
+    // Pi acknowledges prompts only after preflight (which may compact). Retain
+    // only one correlation, not the prompt or attachments, past the HTTP deadline.
+    if (command.type === "prompt") {
+      this.promptRpc = { key, status: "pending", nativeId: this.nativeSessionId };
+    }
     if (command.type === "compact") {
       this.lastCompaction = null;
       this.compactRpc = { key, status: "pending" };
@@ -1332,7 +1363,7 @@ class Session extends EventEmitter {
         if (command.type === "prompt") this.defaultsAuthority?.clear();
         this.pending.delete(key);
         if (READ_COMMANDS.has(command.type)) this.lateReads.set(key, command.type);
-        else if (command.type !== "compact") this.uncertainWrite = true;
+        else if (!["compact", "prompt"].includes(command.type)) this.uncertainWrite = true;
         reject(new HttpError(504, "pi_timeout", "Pi RPC command timed out"));
       }, this.config.limits.commandTimeoutMs);
       timer.unref?.();
@@ -1343,6 +1374,7 @@ class Session extends EventEmitter {
         if (command.type === "prompt") this.defaultsAuthority?.clear();
         if (!READ_COMMANDS.has(command.type)) this.uncertainWrite = true;
         if (command.type === "compact") this.compactRpc.status = "unknown";
+        if (command.type === "prompt") this.promptRpc.status = "unknown";
         clearTimeout(timer);
         this.pending.delete(key);
         reject(new HttpError(502, "pi_unavailable", error.message));
@@ -2183,7 +2215,7 @@ export function createRuntime(runtimeConfig, dependencies = {}) {
         if (session.conversationLocked) throw new HttpError(409, "conversation_locked", "conversation operation is in progress");
         if (session.status !== "running" || sessions.get(session.id) !== session) throw new HttpError(409, "session_not_running", "session is not running");
         if (session.browserPending || session.pending.size || session.lateReads.size || session.pendingUi.size || session.uncertainWrite
-          || session.agentBusy || session.agentCompacting || session.compactRpc?.status === "pending") {
+          || session.agentBusy || session.agentCompacting || session.compactRpc?.status === "pending" || session.promptRpc?.status === "pending") {
           throw new HttpError(409, "conversation_busy", "wait for Pi to settle and resolve pending commands or dialogs; uncertain writes require restarting the session");
         }
         session.conversationLocked = true;
@@ -2495,7 +2527,7 @@ export function createRuntime(runtimeConfig, dependencies = {}) {
       // acknowledge commands before the agent finishes, so pending is not enough.
       const activeWork = session.status === "running"
         && (session.agentBusy || session.agentCompacting || session.compactRpc?.status === "pending"
-          || session.pendingUi.size > 0 || session.browserPending > 0);
+          || session.promptRpc?.status === "pending" || session.pendingUi.size > 0 || session.browserPending > 0);
       if (!activeWork && !session.conversationLocked && session.clients.size === 0 && session.pending.size === 0 && session.lastActivityAt < cutoff) {
         session.stop("idle_cleanup").then(() => {
           if (session.exit && sessions.get(id) === session && !session.conversationLocked) sessions.delete(id);

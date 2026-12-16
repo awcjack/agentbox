@@ -905,6 +905,14 @@ also exposes the latest manual `compactRpc` ID and status so the web UI can
 reconcile after a timeout or reconnect without relying on event replay. This is
 live-process metadata, not persistent history or a general write ledger.
 
+Pi can also compact before acknowledging `prompt`. Only one prompt may await
+acknowledgment per session; this does not block a follow-up after acceptance.
+Session detail reports `promptPending` and, for `prompt-` plus 32 lowercase hex
+digits, the latest `promptRpc` (`pending`, `accepted`, `failed` or `unknown`).
+A late matching reply settles that guard, never other uncertain writes. Neither
+compaction success nor idle implies acceptance. `truncated` identifies a latest
+assistant length stop even if Pi omits the attempt from its model context.
+
 ## Conversation actions
 
 `GET /v1/sessions/:id/conversation` requires `sessions:read` and returns
