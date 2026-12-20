@@ -671,7 +671,7 @@ async function cacheSmoke() {
       }
       const [a, b] = ids, session = sessions.get(a);
       assert.equal(historyReads(a), 1); assert.equal(historyReads(b), 1);
-      complete(session, { role: "user", content: "A question while away", timestamp: ++tick });
+      complete(session, { role: "user", content: "A question while away\n\n".repeat(80), timestamp: ++tick });
       complete(session, { role: "assistant", content: "The missed answer", timestamp: ++tick });
       emit(session, { type: "agent_settled" });
       await select(a);
@@ -679,7 +679,18 @@ async function cacheSmoke() {
       assert.equal(historyReads(a), 1, "switching back replays missed messages instead of fetching history");
       assert.equal(await page.locator("article.message").count(), 2);
       await el("prompt").fill("Draft retained across cached switches");
+      const scrollTop = () => el("conversation").evaluate(node => node.scrollTop);
+      await el("conversation").evaluate(node => { node.scrollTop = 360; });
+      await el("jump-latest").waitFor({ state: "visible" });
       await select(b); await select(a);
+      assert.equal(await scrollTop(), 360, "tab switch restores the reading position");
+      const beforeWake = session.subscriptions;
+      await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+      await until(() => session.subscriptions > beforeWake, "foreground stream replaced"); await ready();
+      assert.equal(await scrollTop(), 360, "foreground recovery keeps the reading position");
+      await el("jump-latest").click();
+      await select(b); await select(a);
+      assert.ok(await el("conversation").evaluate(node => node.scrollHeight - node.clientHeight - node.scrollTop < 2), "following latest survives switching tabs");
       assert.equal(historyReads(a), 1); assert.equal(historyReads(b), 1);
       assert.equal(await el("prompt").inputValue(), "Draft retained across cached switches");
       assert.equal(await page.locator("article.message").count(), 2, "overlapping replay never duplicates messages");
