@@ -1479,6 +1479,9 @@ function patchTranscript(parent, next) {
   while (cursor) { const next = cursor.nextSibling; cursor.remove(); cursor = next; }
 }
 let transcriptContext = null;
+function openTranscriptDetails(root) {
+  return new Set([...root.querySelectorAll("details[open]")].map((node) => node.dataset.detailKey));
+}
 function renderMessages() {
   const ctx = current, root = $("messages");
   const retry = $("retry-status");
@@ -1486,10 +1489,19 @@ function renderMessages() {
   retry.hidden = !retry.textContent;
   retry.classList.toggle("error", ["failed", "exhausted"].includes(ctx?.retry?.phase));
   const contextChanged = transcriptContext !== ctx;
-  if (contextChanged) { root.replaceChildren(); transcriptContext = ctx; }
+  let saved;
+  if (contextChanged) {
+    root.replaceChildren(); transcriptContext = ctx;
+    if (ctx) {
+      const view = ctx.record.transcriptView;
+      delete ctx.record.transcriptView;
+      if (view && view.nativeId === ctx.meta.nativeSessionId) saved = view;
+    }
+    followBottom = saved?.followBottom ?? true;
+  }
   const next = document.createElement("div");
-  const open = new Set([...root.querySelectorAll("details[open]")].map((node) => node.dataset.detailKey));
-  const previousTop = conversation.scrollTop;
+  const open = saved?.open ?? openTranscriptDetails(root);
+  const previousTop = saved?.top ?? conversation.scrollTop;
   if (!ctx) { $("welcome").hidden = false; return; }
   const messages = visibleMessages(ctx.record.messages, ctx.partial);
   const results = new Map(ctx.tools);
@@ -2276,6 +2288,12 @@ function activate(meta, { reconnect = false } = {}) {
   updateTabTitle(meta.id);
   // Selecting the current conversation is navigation, not a reconnect request.
   if (!reconnect && current?.id === meta.id && active(current)) { drawer(false); return; }
+  // Both foreground recovery and tab switches rebuild the transcript. Capture
+  // its layout before closing the pane or clearing the old message nodes.
+  if (current) current.record.transcriptView = {
+    nativeId: current.meta.nativeSessionId, top: conversation.scrollTop,
+    followBottom, open: openTranscriptDetails($("messages")),
+  };
   closeContextPane({ remember: true, parkBrowser: true });
   selection++;
   if (current) { current.controller.abort(); clearTimeout(current.refreshTimer); }
@@ -2284,7 +2302,7 @@ function activate(meta, { reconnect = false } = {}) {
   if (paneWidth) $("workspace").style.setProperty("--context-width", paneWidth);
   else $("workspace").style.removeProperty("--context-width");
   ctx.record.models = [];
-  current = ctx; followBottom = true; setComposerCompact(false);
+  current = ctx; setComposerCompact(false);
   if (parkedBrowserPanes.has(ctx.id)) restoreContextPane(ctx);
   rememberRecent(meta);
   $("approvals").replaceChildren(); restoreDraft(); renderMessages(); renderSessions(); renderModels(ctx); drawer(false);
