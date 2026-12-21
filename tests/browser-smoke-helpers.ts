@@ -26,7 +26,7 @@ function commandLabel(args: string[]) {
   let at = args.indexOf("--json") + 1
   if (at === 0) return "unknown command"
   if (args[at] === "--cdp") at += 2
-  if (args[at] === "--pin-tab") at++
+  if (args[at] === "--pin-tab" || args[at] === "--no-pin-tab") at++
   if (args[at] === "--action-policy") at += 2
   const action = args[at]
   const actions = ["open", "snapshot", "click", "fill", "press", "scroll", "wait", "screenshot", "get", "back", "forward", "reload", "console", "errors", "close", "session", "tab", "set", "batch"]

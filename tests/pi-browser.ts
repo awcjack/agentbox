@@ -62,6 +62,7 @@ function fakeBrowser() {
     assert.match(argv[3], /^(owner|a[0-9a-f]{24})$/)
     assert.equal(argv[4], "--json")
     const args = argv.slice(5)
+    if (argv[3] === "owner") assert.equal(args.shift(), "--no-pin-tab")
     let attached = false
     if (args[0] === "--cdp") {
       assert.equal(args[1], "ws://127.0.0.1:9222/devtools/browser/private")
@@ -109,6 +110,7 @@ function fakeBrowser() {
       return ok()
     }
     assert(live.has(call.session), `${args.join(" ")} requires a launched session`)
+    if (action === "tab" && sub === "list" && !attached && call.session !== "owner") return ok({ tabs: [{ targetId: `isolated-${call.session}`, tabId: "t1", active: true }] })
     if (action === "tab" && sub === "list") return ok({ tabs: [...targets].map(([id, targetId], i) => ({ targetId, tabId: `t${i + 1}`, active: id === call.session })) })
     if (action === "tab" && sub === "close") {
       assert.equal(call.session, "owner", "reclaim through owner, not an expired child attachment")
@@ -834,6 +836,104 @@ async function readyControl(t: TestContext, overrides: Partial<BrowserConfig> = 
   await result.session.execute({ action: "snapshot" })
   return result
 }
+test("tab operations accept only stable IDs and validated HTTP(S) destinations", () => {
+  assert.deepEqual(browserArgs({ action: "tab_new", url: "https://example.org" }), ["tab", "new", "https://example.org/"])
+  assert.deepEqual(browserArgs({ action: "tab_switch", tabId: "t42" }), ["tab", "t42"])
+  for (const p of [{ action: "tab_new", url: "file:///etc/passwd" }, { action: "tab_new", url: "https://user@example.org" },
+    { action: "tab_close" }, { action: "tab_list", identity: "work" }, { action: "tab_switch", tabId: "--cdp" },
+    { action: "tab_close", tabId: "t0" }, { action: "tab_switch", tabId: "t1", targetId: "target" }]) assert.throws(() => browserArgs(p as any))
+})
+
+test("shared tab discovery follows opener chains, never sibling or owner tabs; cleanup reclaims all owned targets", async t => {
+  const { session, fake } = await readyControl(t, { delegation: "tabs" })
+  const primary = session.targetId!
+  const tabs = [
+    { tabId: "t1", targetId: "owner", title: "owner" },
+    { tabId: "t2", targetId: primary, title: "Original" },
+    { tabId: "t3", targetId: "sibling", title: "foreign" },
+    { tabId: "t4", targetId: "other", openerId: "sibling", title: "foreign popup" },
+    { tabId: "t5", targetId: "nested", openerId: "popup", title: "nested" },
+    { tabId: "t6", targetId: "popup", openerId: primary, title: "popup\0" + "x".repeat(300) },
+  ]
+  let active = "t2"
+  fake.hook = async c => {
+    const [cmd, sub, id] = c.command
+    if (cmd !== "tab") return
+    if (sub === "list") return ok({ tabs: tabs.map(tab => ({ ...tab, active: tab.tabId === (c.session === "owner" ? "t1" : active) })) })
+    if (sub === "new") {
+      tabs.push({ tabId: "t7", targetId: "created", title: "New" }); active = "t7"
+      return ok({ targetId: "created", tabId: active })
+    }
+    if (sub === "close") {
+      assert.notEqual(c.session === "owner" ? "t1" : active, id, "switch away before closing an active tab")
+      tabs.splice(tabs.findIndex(tab => tab.tabId === id), 1)
+    } else active = sub
+    return ok()
+  }
+  const list = await session.execute({ action: "tab_list" })
+  assert.doesNotMatch(list.content[0].text, /foreign|targetId|openerId|owner/)
+  await assert.rejects(session.execute({ action: "tab_switch", tabId: "t3" }), /tab_list/)
+  assert.equal(session.uncertain, false)
+  const shot = agentFrame(await session.execute({ action: "screenshot" }))
+  await session.execute({ action: "tab_new", url: "https://example.test/next" })
+  assert.equal(active, "t7"); assert.equal(session.targetId, "created")
+  assert(fake.calls.some(c => c.command.join(" ") === "open https://example.test/next"))
+  await assert.rejects(session.execute({ action: "type", frameId: shot.frameId, text: "old" }), { code: "browser_frame_stale" })
+  await assert.rejects(session.execute({ action: "click", ref: "@e1" }), /fresh snapshot/)
+  await session.execute({ action: "snapshot" })
+  const lease = await control(session, "acquire", { browserSessionId: session.session })
+  const frame = await control(session, "frame")
+  assert.deepEqual(frame.tabs.map((t: any) => t.tabId), ["t2", "t5", "t6", "t7"])
+  assert.equal(frame.tabs[2].title.length, 256)
+  assert.doesNotMatch(JSON.stringify(frame.tabs), /targetId|openerId|foreign|\\u0000/)
+  const send = (f: any, request: any) => control(session, "input", input(session, lease, f, request))
+  await assert.rejects(send(frame, { action: "tab_close", tabId: "t4" }), { code: "browser_frame_stale" })
+  tabs.push({ tabId: "t8", targetId: "late", openerId: primary, title: "Late popup" })
+  await assert.rejects(send(frame, { action: "tab_switch", tabId: "t8" }), { code: "browser_frame_stale" })
+  await send(frame, { action: "tab_switch", tabId: "t6" })
+  assert.equal(active, "t6")
+  await assert.rejects(send(frame, { action: "reload" }), { code: "browser_frame_stale" })
+  await send(await control(session, "frame"), { action: "tab_close", tabId: "t6" })
+  assert.equal(active, "t2"); assert(!tabs.some(tab => tab.tabId === "t6"))
+  await control(session, "release", binding(session, lease))
+  await session.execute({ action: "close" })
+  assert.deepEqual(tabs.map(t => t.tabId), ["t1", "t3", "t4"])
+})
+
+test("interrupted tab creation recovers both the old targets and the newly persisted pin", async t => {
+  const { session, fake } = await readyControl(t, { delegation: "tabs" })
+  fake.hook = async c => {
+    if (c.command.join(" ") !== "tab new") return
+    fake.targets.set("new", "new-target")
+    await fs.writeFile(join(session.root, "sockets", `${session.session}.target`), JSON.stringify({ targetId: "new-target", pinned: true }))
+    throw new Error("lost reply")
+  }
+  await assert.rejects(session.execute({ action: "tab_new" }), /lost reply/)
+  await session.execute({ action: "close" })
+  assert.equal(fake.targets.size, 0)
+})
+
+test("isolated frames discover new pages and reject last-tab closure without losing control", async t => {
+  const { session, fake } = await readyControl(t)
+  const lease = await control(session, "acquire", { browserSessionId: session.session })
+  const send = (frame: any, request: any) => control(session, "input", input(session, lease, frame, request))
+  const frame = await control(session, "frame")
+  await assert.rejects(send(frame, { action: "tab_close", tabId: "t1" }), { code: "browser_frame_stale" })
+  assert.equal(session.uncertain, false)
+  let added = false
+  fake.hook = async c => {
+    if (c.command.join(" ") === "tab new") { added = true; return ok({ targetId: "blank" }) }
+    if (added && c.command.join(" ") === "tab list") return ok({ tabs: [
+      { tabId: "t1", targetId: "first", active: false }, { tabId: "t2", targetId: "blank", active: true },
+      { tabId: "t3", targetId: "site-popup", active: false },
+    ] })
+  }
+  await send(await control(session, "frame"), { action: "tab_new" })
+  const next = await control(session, "frame")
+  assert.equal(next.tabs.length, 3); assert.equal(next.tabs[1].active, true)
+  assert(fake.calls.filter(c => c.command[0] === "tab").every(c => c.args.includes("--action-policy")))
+})
+
 function duplexPair(): [Duplex, Duplex] {
   let a: Duplex, b: Duplex
   const endpoint = (peer: () => Duplex) => new Duplex({

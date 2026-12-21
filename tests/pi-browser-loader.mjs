@@ -25,6 +25,8 @@ try {
     { action: "status" }, { action: "status", identity: "" }, { action: "status", identity: "work" }, { action: "open", url: "https://example.com" },
     { action: "open", identity: "personal", url: "https://example.com/login" },
     { action: "snapshot", identity: "default" },
+    { action: "tab_list" }, { action: "tab_new", url: "https://example.org" },
+    { action: "tab_switch", tabId: "t2" }, { action: "tab_close", tabId: "t3", identity: "work" },
     { action: "fill", ref: "@e1", text: "--literal-data" },
     { action: "scroll", direction: "down", amount: 250 },
     { action: "pointer", frameId: "00000000-0000-4000-8000-000000000000", x: 100, y: 200 },
@@ -36,7 +38,7 @@ try {
   ]) {
     assert.deepEqual(validateToolArguments(tool, { id: "test", name: "browser", arguments: parameters }), parameters)
   }
-  for (const parameters of [{ action: "sequence", actions: [] }, { action: "sequence", actions: Array(17).fill({ action: "wait", milliseconds: 1 }) }, { action: "eval" }, { action: "run", goal: "bad", actions: [{ action: "eval" }] }, { action: "run", maxSteps: 21 }, { action: "status", cdp: "http://localhost" }, { action: "resize", width: 319, height: 844 }, { action: "pointer", frameId: "bad", x: 1, y: 1 }, { action: "wheel", x: 1, y: 1, deltaY: 2001 }]) {
+  for (const parameters of [{ action: "tab_switch", tabId: "--cdp" }, { action: "sequence", actions: [] }, { action: "sequence", actions: Array(17).fill({ action: "wait", milliseconds: 1 }) }, { action: "eval" }, { action: "run", goal: "bad", actions: [{ action: "eval" }] }, { action: "run", maxSteps: 21 }, { action: "status", cdp: "http://localhost" }, { action: "resize", width: 319, height: 844 }, { action: "pointer", frameId: "bad", x: 1, y: 1 }, { action: "wheel", x: 1, y: 1, deltaY: 2001 }]) {
     assert.throws(() => validateToolArguments(tool, { id: "test", name: "browser", arguments: parameters }), /Validation failed/)
   }
   for (const identity of [" ", "\t", "Work", "../work", "--profile", "a".repeat(33)]) {

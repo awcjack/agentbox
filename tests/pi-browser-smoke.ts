@@ -32,7 +32,7 @@ const server = createServer((req, res) => {
   const identity = req.url?.match(/^\/identity\/(work|personal)$/)?.[1]
   if (identity) res.setHeader("Set-Cookie", `fixture_identity=${identity}; Path=/; SameSite=Lax`)
   res.writeHead(200, { "Content-Type": "text/html", "Cache-Control": "no-store" })
-  res.end(html)
+  res.end(req.url === "/popup-test" ? '<title>Opener</title><a target="_blank" href="/">Open popup</a>' : html)
 })
 server.listen(0, "127.0.0.1")
 await once(server, "listening")
@@ -75,6 +75,18 @@ try {
   assert.notEqual(parent.targetId, child.targetId)
   assert.match(text(await child.execute({ action: "get", property: "text" })), /fixture=shared/)
   assert.match(text(await parent.execute({ action: "get", property: "text" })), /saved Alice/, "child navigation must not move parent tab")
+  stage("tabs: same login, independent pages, no access to a delegated tab")
+  const list = async (browser: BrowserSession) => JSON.parse(text(await browser.execute({ action: "tab_list" })).split("\n")[1]).tabs
+  const original = await list(parent)
+  assert.equal(original.length, 1)
+  await parent.execute({ action: "tab_new", url })
+  assert.equal((await list(child)).length, 1)
+  assert.match(text(await parent.execute({ action: "get", property: "text" })), /fixture=shared/)
+  const created = (await list(parent)).find((tab: any) => tab.active)
+  assert.notEqual(created.tabId, original[0].tabId)
+  await parent.execute({ action: "tab_switch", tabId: original[0].tabId })
+  assert.match(text(await parent.execute({ action: "get", property: "text" })), /saved Alice/)
+  await parent.execute({ action: "tab_close", tabId: created.tabId })
   stage("child: shut down without closing parent")
   await child.shutdown()
   assert.match(text(await parent.execute({ action: "get", property: "text" })), /saved Alice/)
@@ -88,6 +100,17 @@ try {
   assert.equal(status.ready, true)
   const lease = await control("acquire", { browserSessionId: parent.session })
   for (const agent of [parent, controlChild]) await assert.rejects(agent.execute({ action: "snapshot" }), { code: "browser_control_held" })
+  const tabInput = async (request: any) => {
+    const frame = await control("frame")
+    const payload = { browserSessionId: parent.session, leaseId: lease.leaseId, frameId: frame.frameId, request }
+    assert.equal((await control("input", payload)).accepted, true)
+    await assert.rejects(control("input", payload), { code: "browser_frame_stale" })
+  }
+  await tabInput({ action: "tab_new" })
+  const opened = (await control("frame")).tabs
+  assert.equal(opened.length, 2)
+  await tabInput({ action: "tab_switch", tabId: original[0].tabId })
+  await tabInput({ action: "tab_close", tabId: opened.find((tab: any) => tab.active).tabId })
   for (const [action, role, name, textValue] of [["fill", "textbox", "Name", "Human"], ["click", "button", "Save", undefined]]) {
     const frame = await control("frame")
     assert.equal(frame.mimeType, "image/jpeg")
@@ -244,6 +267,23 @@ try {
   const unrelated = await make()
   await unrelated.execute({ action: "open", url })
   assert(!text(await unrelated.execute({ action: "get", property: "text" })).includes("fixture=shared"))
+  stage("tabs: site-created popup in an isolated browser")
+  const isolated = await make({ delegation: "isolated" })
+  await isolated.execute({ action: "open", url: `${url}popup-test` })
+  const opener = (await list(isolated))[0]
+  const popupPage = await isolated.execute({ action: "snapshot" })
+  await isolated.execute({ action: "click", ref: snapshotRef(popupPage, "link", "Open popup") })
+  let popup
+  for (let attempt = 0; attempt < 20 && !popup; attempt++) {
+    await delay(100)
+    popup = (await list(isolated)).find((tab: any) => tab.tabId !== opener.tabId)
+  }
+  assert(popup, "popup should be discoverable")
+  await isolated.execute({ action: "tab_switch", tabId: popup.tabId })
+  assert.match(text(await isolated.execute({ action: "get", property: "title" })), /Agentbox browser fixture/)
+  await isolated.execute({ action: "tab_close", tabId: popup.tabId })
+  assert.match(text(await isolated.execute({ action: "get", property: "title" })), /Opener/)
+  await isolated.shutdown()
   stage("allowlist: start isolated browser and open allowed fixture")
   const restricted = await make({ allowedDomains: ["127.0.0.1"] })
   await restricted.execute({ action: "open", url })
