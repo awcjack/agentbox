@@ -2,7 +2,7 @@
 
 The opt-in `browser` tool is a direct managed Pi extension, available to wrapped
 CLI, RPC and delegated workflow sessions, independently of desktop/noVNC.
-Phase 2 adds a **Browser** pane in the RPC UI: bounded main-tab preview and
+Phase 2 adds a **Browser** pane in the RPC UI: bounded tab preview and
 explicit human takeover. Screenshots in chat remain ordinary native image blocks;
 MCP result/image conversion is unchanged. There are no download endpoints,
 public CDP sockets, WebSocket streams, or persistent browser profiles.
@@ -169,11 +169,34 @@ A handoff is not a rollback: completed website actions remain in effect.
 See the [Decisions verification report](browser-decisions-verification.md) for
 executed checks and the outstanding native/API acceptance work.
 
+## Tabs within an identity
+
+`open` navigates the current tab. Use `tab_new` for another page with the same
+cookies and login; omit `url` for a blank tab. `tab_list` and each tab change
+return a bounded inventory with the active tab marked. Use the returned `tabId`
+within that agent and identity, not the tab's position or a Chromium target ID.
+For example, if the first tab was `t2` and the new one is `t3`:
+
+```json
+{"action":"tab_new","url":"https://example.org/"}
+{"action":"tab_list"}
+{"action":"tab_switch","tabId":"t2"}
+{"action":"tab_close","tabId":"t3"}
+```
+
+Keep at least one tab open. `close` still resets the entire selected identity.
+After changing tabs, take a new snapshot before using references or a new
+screenshot for visual input. The inventory shows up to 32 tabs including the
+active one; close a tab before creating more at that limit. Newly discovered
+pages, including popups, appear on the next inventory refresh. In a shared
+browser, only explicitly owned tabs and popups traceable to them through
+Chromium opener IDs are included. An unknown target is not evidence of ownership.
+
 ## Session ownership and limits
 
 - Separate top-level Pi conversations have isolated browser state. In `tabs`
   mode, a parent and its delegated agents cooperate in the **default** browser,
-  each owning a tab. **Default-browser cookies and login state are shared within
+  each owning its own tabs. **Default-browser cookies and login state are shared within
   that conversation family**; tabs are not a security boundary between agents.
   Named identities use independent browsers, even in `tabs` mode.
 - `isolated` gives delegated agents separate browsers. A nonempty
@@ -408,6 +431,10 @@ frames at approximately 1 fps while viewing and up to 4 fps during takeover. It 
 the selected identity in the main conversation, not delegated agents' tabs.
 The **Browser identity** selector lists names opened by that agent; see
 [named browser identities](#named-browser-identities-multiple-accounts).
+The tab bar above the URL shows that agent's tabs for the selected identity.
+Use **Take control**, then select a title to switch, **+** to open a blank tab,
+or **×** to close a tab. Switching changes the agent's selected page too. Release
+control to resume the agent on that page, or to switch identities.
 The URL bar shows its acknowledged HTTP(S) address (without embedded username or
 password), including updates after page navigation. With control held, enter a
 URL and press Enter or **Go**, or use Back, Forward and Reload. An unsent address
@@ -486,8 +513,8 @@ alone do not make a healthy browser uncertain.
 
 Preview/control has a no-launch action policy; the pinned CLI is patched to apply
 `launch` policy to implicit startup and CDP reattachment too. See the precise
-[Phase 2 contract](browser-phase2-contract.md). Delegated-tab selection, pixel
-controls, streaming, downloads and persistent login remain out of scope.
+[Phase 2 contract](browser-phase2-contract.md). Delegated-tab selection,
+streaming, downloads and persistent login remain out of scope.
 
 ## Focused verification
 

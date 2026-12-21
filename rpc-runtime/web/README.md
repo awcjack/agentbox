@@ -360,7 +360,12 @@ sidebar preferences and model visibility remain available in the modal.
 ## Browser Preview And Human Control (Phase 2 First Slice)
 
 The header's **Browser** button explicitly opens a separate context-pane mode for
-only the selected live conversation's **main browser tab**, not delegated tabs.
+the selected live conversation's **main agent**, not delegated tabs. The tab bar
+above the address shows that agent's pages and popups in the selected browser
+identity. Choose **Take control** to switch by title, open a blank tab with **+**,
+or close with **×** (keep one open). Tabs share login state; switching changes the
+agent's selected page and clears old input drafts. Release control to resume the
+agent or switch to an independent browser identity.
 Opening a file preview replaces Browser and releases control. Inline transcript
 images and transcript-based file previews are unchanged.
 

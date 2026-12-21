@@ -479,6 +479,55 @@ test("DOM adapter renders page labels as text only and clears in-memory images/d
   mounted.dispose(); assert.equal(root.children.length, 0); assert.equal(image.src, ""); assert.equal(text.value, "");
 });
 
+test("tab bar follows frame discovery, switches under control and clears same-looking page drafts", async () => {
+  const doc = { createElement: (tag) => new FakeElement(tag, doc) }, root = new FakeElement("div", doc);
+  const tabs = [{ tabId: "t1", title: "Original", active: true }];
+  const f = fixture();
+  const request = async (path, opts) => {
+    const result = await f.request(path, opts);
+    if (path.endsWith("/frame")) result.tabs = structuredClone(tabs);
+    return result;
+  };
+  const mounted = mountBrowserPanel(root, { sessionId: "session/old", nativeSessionId: "native-old", request, ...f.time });
+  const all = el => [el, ...el.children.flatMap(all)];
+  const find = label => all(root).find(el => el.textContent === label || el.attributes["aria-label"] === label);
+  await flush();
+  assert.equal(find("New tab").disabled, true);
+  tabs.push({ tabId: "t3", title: "<script>popup</script>", active: false });
+  await f.time.tick(1000);
+  assert.equal(find(tabs[1].title).disabled, true);
+  find("Take control").listeners.click(); await flush(); await f.time.tick(250);
+  const popup = find(tabs[1].title);
+  assert.equal(popup.disabled, false);
+  await f.time.tick(250); assert.equal(find(tabs[1].title), popup);
+  const address = find("Browser URL"), refs = all(root).find(el => el.attributes["aria-label"] === "Accessibility reference");
+  refs.value = "@e1"; address.value = "draft"; address.listeners.input();
+  popup.listeners.click(); await flush();
+  assert.deepEqual(f.mutations("input")[0].body.request, { action: "tab_switch", tabId: "t3" });
+  assert.equal(find("New tab").disabled, true);
+  tabs[0].active = false; tabs[1].active = true;
+  await f.time.tick(250);
+  assert.equal(address.value, frame().url); assert.equal(refs.value, "");
+  assert.equal(popup.attributes["aria-pressed"], "true");
+  find(`Close ${tabs[1].title}`).listeners.click(); await flush();
+  assert.deepEqual(f.mutations("input")[1].body.request, { action: "tab_close", tabId: "t3" });
+  tabs.pop(); tabs[0].active = true; await f.time.tick(250);
+  assert.equal(find("Close Original").disabled, true);
+  find("New tab").listeners.click(); await flush();
+  assert.deepEqual(f.mutations("input")[2].body.request, { action: "tab_new" });
+  mounted.dispose();
+});
+
+test("tab metadata and human tab requests require a bounded current inventory", () => {
+  const tab = { tabId: "t1", active: true, title: "Page" };
+  for (const tabs of [[], [tab, tab], [{ ...tab, active: false }], [{ ...tab, title: "x".repeat(257) }], [{ ...tab, tabId: "target" }]]) {
+    assert.throws(() => validateFrame({ ...frame(), tabs }, "native-old"));
+  }
+  for (const request of [{ action: "tab_switch", tabId: "t2" }, { action: "tab_close", tabId: "t1" }, { action: "tab_new", url: "x" }]) {
+    assert.throws(() => validateInput(request, [], { tabs: [tab] }));
+  }
+});
+
 test("mounted panel clears old pixels while waiting for a restarted browser's first frame", async () => {
   const doc = { createElement: tag => new FakeElement(tag, doc) }, root = new FakeElement("div", doc);
   const pending = deferred(); let replaced = false;

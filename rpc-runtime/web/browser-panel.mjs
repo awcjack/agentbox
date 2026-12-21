@@ -20,6 +20,11 @@ export function validateFrame(frame, nativeSessionId, identity = "default") {
     || frame.refs.some((r) => typeof r?.ref !== "string" || !refPattern.test(r.ref) || typeof r.role !== "string" || r.role.length > 512 || typeof r.name !== "string" || r.name.length > 512)
     || new Set(frame.refs.map((r) => r.ref)).size !== frame.refs.length
     || !["agent", "human"].includes(frame.control?.mode)) invalid();
+  const { tabs } = frame;
+  if (tabs !== undefined && (!Array.isArray(tabs) || !tabs.length || tabs.length > 32
+    || tabs.some(t => typeof t?.tabId !== "string" || !/^t[1-9][0-9]{0,9}$/.test(t.tabId) || typeof t.active !== "boolean"
+      || typeof t.title !== "string" || t.title.length > 256 || t.title.includes("\0"))
+    || new Set(tabs.map(t => t.tabId)).size !== tabs.length || tabs.filter(t => t.active).length !== 1)) invalid();
   const bytes = atob(frame.data);
   if (bytes.length > 600 * 1024 || bytes.length < 4 || btoa(bytes) !== frame.data
     || bytes.charCodeAt(0) !== 255 || bytes.charCodeAt(1) !== 216 || bytes.charCodeAt(2) !== 255) invalid();
@@ -32,8 +37,11 @@ export function validateFrame(frame, nativeSessionId, identity = "default") {
 }
 
 export function validateInput(request, refs, size = { width: 2560, height: 1600 }) {
-  const fields = { open: ["url"], click: ["ref"], fill: ["ref", "text"], pointer: ["x", "y"], wheel: ["x", "y", "deltaX", "deltaY"], resize: ["width", "height"], type: ["text"], press: ["key"], scroll: ["direction", "amount"], back: [], forward: [], reload: [] };
-  if (!request || !Object.hasOwn(fields, request.action) || Object.keys(request).some((key) => key !== "action" && !fields[request.action].includes(key))) throw new Error("Unsupported browser action.");
+  const fields = { tab_new: [], tab_switch: ["tabId"], tab_close: ["tabId"], open: ["url"], click: ["ref"], fill: ["ref", "text"], pointer: ["x", "y"], wheel: ["x", "y", "deltaX", "deltaY"], resize: ["width", "height"], type: ["text"], press: ["key"], scroll: ["direction", "amount"], back: [], forward: [], reload: [] };
+  if (typeof request?.action !== "string" || !Object.hasOwn(fields, request.action) || Object.keys(request).some((key) => key !== "action" && !fields[request.action].includes(key))) throw new Error("Unsupported browser action.");
+  if (request.action.startsWith("tab_") && (!size.tabs?.length
+    || (request.action === "tab_new" ? size.tabs.length >= 32 : !size.tabs.some(t => t.tabId === request.tabId))
+    || (request.action === "tab_close" && size.tabs.length === 1))) throw new Error("Choose an available tab and keep at least one open.");
   if (["click", "fill"].includes(request.action) && !refs.some((r) => r.ref === request.ref)) throw new Error("Choose a reference from the current frame.");
   if (request.action === "fill" && (typeof request.text !== "string" || request.text.length > 10000 || request.text.includes("\0"))) throw new Error("Fill text must be at most 10000 characters without NUL.");
   if (["pointer", "wheel"].includes(request.action) && (!Number.isInteger(request.x) || request.x < 0 || request.x >= size.width || !Number.isInteger(request.y) || request.y < 0 || request.y >= size.height)) throw new Error("Point inside the current browser preview.");
@@ -145,7 +153,7 @@ export function createBrowserController({ sessionId, nativeSessionId, request, o
       message = controlError || (!next.ready ? "The agent has not opened a browser. Preview never starts it."
         : lease ? "You have control. Agent browser actions are paused."
         : next.control.mode === "human" ? "Another human control lease is active."
-        : next.permissions.control && next.capabilities.takeover === true ? "Viewing the main conversation's tab. Take control to interact." : "Read-only browser preview (server permission/capability).");
+        : next.permissions.control && next.capabilities.takeover === true ? "Take control to interact or switch tabs." : "Read-only browser preview (server permission/capability).");
       if (!next.ready) { frame = null; frameDeadline = -Infinity; failures = 0; emit(); return; }
       if (replaced || firstStatus) emit();
       const sentAt = now();
@@ -406,6 +414,43 @@ export function mountBrowserPanel(root, options) {
     direct.reset(); keyboard.value = "";
     void controller.input(request).then(accepted => { if (accepted && request.action === "open") { addressDraft = false; address.blur?.(); } });
   }
+  const tabBar = node("div", "", "browser-tabs"); tabBar.hidden = true;
+  tabBar.setAttribute("role", "group"); tabBar.setAttribute("aria-label", "Browser tabs");
+  const tabList = node("div", "", "browser-tab-list"); tabBar.append(tabList);
+  const newTab = button(tabBar, "+", () => navigate({ action: "tab_new" }));
+  newTab.setAttribute("aria-label", "New tab"); newTab.title = "New tab";
+  let tabButtons = [], activeTab;
+  function renderTabs(tabs, enabled) {
+    const selected = tabs.find(t => t.active)?.tabId;
+    tabBar.hidden = !tabs.length;
+    newTab.disabled = !enabled || tabs.length >= 32;
+    // Preserve focus and horizontal scroll across preview polls/title updates.
+    if (tabButtons.length !== tabs.length || tabs.some((t, i) => t.tabId !== tabButtons[i].tabId)) {
+      tabButtons = tabs.map(({ tabId }) => {
+        const group = node("div", "", "browser-tab");
+        const select = button(group, "", () => navigate({ action: "tab_switch", tabId }));
+        const close = button(group, "×", () => navigate({ action: "tab_close", tabId }));
+        return { tabId, group, select, close };
+      });
+      tabList.replaceChildren(...tabButtons.map(t => t.group));
+    }
+    tabs.forEach(({ title, tabId, active }, i) => {
+      const { group, select, close } = tabButtons[i];
+      const label = title.trim() || `Tab ${tabId.slice(1)}`;
+      if (select.textContent !== label) select.textContent = label;
+      select.title = label; select.setAttribute("aria-pressed", String(active));
+      select.disabled = !enabled || active;
+      close.title = `Close ${label}`; close.setAttribute("aria-label", close.title);
+      close.disabled = !enabled || tabs.length === 1;
+      if (active && activeTab !== selected && tabList.scrollWidth > tabList.clientWidth) {
+        // Reveal the selected tab without scrolling the host chat or pane.
+        const item = group.getBoundingClientRect(), strip = tabList.getBoundingClientRect();
+        if (item.left < strip.left) tabList.scrollLeft += item.left - strip.left;
+        else if (item.right > strip.right) tabList.scrollLeft += item.right - strip.right;
+      }
+    });
+    activeTab = selected;
+  }
   const navigation = [];
   for (const [action, label, symbol] of [["back", "Browser back", "←"], ["forward", "Browser forward", "→"], ["reload", "Reload browser", "↻"]]) {
     const control = button(addressBar, symbol, () => navigate({ action }));
@@ -464,7 +509,7 @@ export function mountBrowserPanel(root, options) {
   for (const action of ["back", "forward", "reload"]) button(actions, action[0].toUpperCase() + action.slice(1), () => void controller.input({ action }));
   for (const input of [text, key, url]) { input.autocomplete = "off"; input.spellcheck = false; }
   const advanced = node("details"); advanced.append(node("summary", "Reference and navigation controls"), hint, actions);
-  panel.append(identityLabel, identityHint, notice, addressBar, viewport, age, previewOptions, directHint, resolutionFields, resolutionNote, advanced); root.replaceChildren(panel);
+  panel.append(identityLabel, identityHint, notice, tabBar, addressBar, viewport, age, previewOptions, directHint, resolutionFields, resolutionNote, advanced); root.replaceChildren(panel);
   let shownFrame, frozenPreview, shownRefs = "", shownIdentity = "default", shownIdentities = "";
   let direct, wheelX = 0, wheelY = 0;
   const now = options.now || monotonicNow;
@@ -499,7 +544,6 @@ export function mountBrowserPanel(root, options) {
     keyboard.disabled = !state.held || state.disposed;
     if (keyboard.disabled) { keyboard.value = ""; wheelX = wheelY = 0; }
     image.setAttribute("data-interactive", String(state.canInput));
-    direct?.update(state);
     // A control request consumes the actionable frame, but need not blank the
     // preview or reset a reference the operator is using on every lease renewal.
     // A suspended pane can show its last pixels while reconnecting, but never
@@ -511,6 +555,14 @@ export function mountBrowserPanel(root, options) {
       frozenPreview = null;
     }
     const preview = state.frame || frozenPreview || (!state.disposed && state.status?.ready && shownFrame?.browserSessionId === state.status.browserSessionId ? shownFrame : null);
+    const tabs = preview?.tabs ?? [];
+    if (activeTab && activeTab !== tabs.find(t => t.active)?.tabId) {
+      direct?.reset(); wheelX = wheelY = 0;
+      addressDraft = false; address.value = preview?.url || "";
+      keyboard.value = refs.value = text.value = key.value = url.value = "";
+    }
+    renderTabs(tabs, state.canInput);
+    direct?.update(state);
     const stale = preview && now() >= state.frameDeadline;
     image.setAttribute("data-stale", String(Boolean(stale)));
     age.textContent = !preview ? "Waiting for browser preview…" : stale ? "Preview is stale · waiting for a fresh frame." : state.pendingOperation === "acquire" ? "Taking control…" : state.held ? "Live · you have control" : "Live · viewing browser";
