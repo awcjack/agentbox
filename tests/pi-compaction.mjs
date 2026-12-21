@@ -67,6 +67,60 @@ assert.equal(clampMaxTokensToContext(model, { messages: [...context.messages,
 assert.equal(await budget({ messages: [{ role: "user", content: "x".repeat(934500), timestamp: 1 }] }), 904,
   "do not discount non-tool content");
 
+// Pi keeps the last tool call and *all* of its results together, even when
+// each read fits its 50 KiB limit but the batch exceeds keepRecentTokens.
+async function checkBatch(count, size, expectPreview, totalTokens = 245000) {
+  const manager = SessionManager.inMemory();
+  const settings = { enabled: true, keepRecentTokens: 20000, reserveTokens: 16384 };
+  const session = Object.create(AgentSession.prototype);
+  Object.assign(session, {
+    settingsManager: { getCompactionSettings: () => settings }, sessionManager: manager,
+    agent: { state: { model }, hasQueuedMessages: () => false }, _entryIdsByMessage: new WeakMap(),
+    _resolveIdleWaitIfIdle() {}, _extensionRunner: { hasHandlers: () => false, emit() {} },
+    _emit(event) { assert.ifError(event.errorMessage); },
+    async _runDefaultCompaction(prep) {
+      assert.equal(prep.firstKeptEntryId, callEntry);
+      return { ...prep, summary: entries[2].summary };
+    },
+  });
+  manager.appendMessage({ ...entries[2].systemMessage, timestamp: 1 });
+  manager.appendMessage({ role: "user", timestamp: 2, content: "Read these files" });
+  const calls = Array.from({ length: count }, (_, i) => ({
+    type: "toolCall", id: `call_${i}`, name: toolsAdded[i % toolsAdded.length].name, arguments: {},
+  }));
+  const callEntry = manager.appendMessage({ ...assistant, timestamp: 3, content: calls, stopReason: "toolUse",
+    usage: { totalTokens } });
+  for (const [i, call] of calls.entries()) {
+    manager.appendMessage({ role: "toolResult", toolName: call.name, toolCallId: call.id, timestamp: 4 + i,
+      content: [{ type: "text", text: `start${i}${"x".repeat(size - 10)}end${i}` }], isError: false });
+  }
+  const next = await session._compactBeforeNextAssistantResponse({});
+  const messages = convertToLlm(next.messages);
+  const output = await budget({ messages });
+  console.log(`Batch: ${count} x ${size} chars; max_output_tokens: ${output}`);
+  assert.ok(output >= 8192, "parallel reads leave room for the reply");
+  const results = messages.filter((message) => message.role === "toolResult");
+  assert.deepEqual(results.map((result) => result.toolCallId), calls.map((call) => call.id));
+  const branch = manager.getBranch();
+  assert.equal(branch.filter((entry) => entry.type === "context_edit").length, expectPreview ? count : 0);
+  for (const [i, result] of results.entries()) {
+    const raw = branch.find((entry) => entry.message?.toolCallId === result.toolCallId).message.content[0].text;
+    assert.equal(raw.length, size, "raw session retains the full read");
+    const text = result.content[0].text;
+    if (expectPreview) {
+      assert.match(text, /Middle omitted/);
+      assert.ok(text.startsWith(`start${i}`) && text.endsWith(`end${i}`));
+    } else assert.equal(text, raw);
+  }
+  assert.deepEqual(convertToLlm(buildSessionProjection(branch).messages), messages, "previews survive replay");
+}
+await checkBatch(2, 100, false);
+await checkBatch(2, 51200, false);
+await checkBatch(4, 51200, true);
+// The session estimates 253400 tokens (below threshold), but the provider
+// estimates 268032 and would send max_output_tokens: 16 without compaction.
+await checkBatch(8, 51200, true, 151000);
+
 // Exercise the actual omission and recovery path with no older turn to summarize.
 for (const failure of [
   { stopReason: "length", content: [{ type: "thinking", thinking: "" }], usage: { input: 179306, output: 16 } },
