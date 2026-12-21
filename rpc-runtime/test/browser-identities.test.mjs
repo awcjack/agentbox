@@ -71,6 +71,23 @@ test("HTTP identities route every operation and retain strict bindings", async t
   assert.ok(f.calls.every(call => call.principal === f.calls[0].principal && call.native === f.calls[0].native));
 });
 
+test("HTTP frames expose only public tab fields and tab changes require a frame-bound control input", async t => {
+  const tabs = [{ tabId: "t1", title: "Open", active: true }, { tabId: "t3", title: "Popup", active: false }];
+  const f = await fixture(t, (native, identity, operation) => ({ ...result(native, identity, operation), tabs: tabs.map(t => ({ ...t, targetId: "private", openerId: "private" })) }));
+  assert.deepEqual((await f.http("/frame?identity=work")).body.tabs, tabs);
+  const body = { identity: "work", browserSessionId: "browser-work", operation: "input", leaseId: "lease-one", frameId: "frame-one" };
+  for (const request of [{ action: "tab_new" }, { action: "tab_switch", tabId: "t3" }, { action: "tab_close", tabId: "t1" }]) {
+    assert.equal((await f.http("/control", { ...body, request })).status, 200);
+    assert.deepEqual(f.calls.at(-1).payload.request, request);
+  }
+  for (const request of [{ action: "tab_list" }, { action: "tab_new", url: "http://example.test" }, { action: "tab_close" }, { action: "tab_switch", tabId: "--cdp" }, { action: "tab_close", tabId: "t01" }]) {
+    assert.equal((await f.http("/control", { ...body, request })).status, 400);
+  }
+  assert.equal(f.calls.length, 4);
+  tabs[1].active = true;
+  assert.equal((await f.http("/frame?identity=work")).status, 502);
+});
+
 test("HTTP empty identity inputs normalize to default for every operation", async t => {
   const f = await fixture(t);
   const initial = await f.http();

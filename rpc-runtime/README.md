@@ -581,6 +581,13 @@ use that identity on subsequent calls. Omitted or empty identity means `default`
 Release control before switching; switching clears frames, references and drafts.
 Identities are not saved login profiles or RPC project profiles.
 
+Within an identity, frames list the main agent's tabs as `tabs:[{tabId,title,active}]`
+(up to 32, including site-opened popups with verified ownership). Tab changes use
+ordinary frame-bound `input` requests under human control: `{action:"tab_new"}`
+opens a blank tab; `{action:"tab_switch",tabId:"t2"}` and `{action:"tab_close",tabId:"t2"}`
+select or close a listed tab. Keep one open. Tabs share the identity's login;
+delegated agents' tabs are not selectable.
+
 It uses the existing HTTP listener and a private inherited fd to Pi, not public CDP or WebSockets. Preview never starts a
 browser. Routes require `X-Pi-Session-Id`, the current running/unlocked session,
 and profile `get_state` permission:

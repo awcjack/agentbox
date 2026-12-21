@@ -8,7 +8,7 @@ sandbox relaxation, deployment, or consumer pin update is part of this work.
 ## Scope
 
 Authenticated RPC live preview and explicit human takeover of the **top-level
-conversation's browser tab**. Takeover pauses structured browser actions across
+conversation's selected browser tab**. Takeover pauses structured browser actions across
 its delegated family, using a common private-root kernel lock and expiring lease.
 Human interactions initially use accessibility refs (click/fill), bounded key/
 scroll input, and navigation. Delegated-tab selection, pixel input, full streaming,
@@ -106,18 +106,24 @@ Frame data:
 {version:1,nativeSessionId,browserSessionId,frameId,createdAt,
  width:1280,height:720,mimeType:"image/jpeg",data:"<base64>",
  refs:[{ref:"@eN",role:"textbox",name:"..."}],
+ tabs:[{tabId:"t2",title:"...",active:true}],
  control:{mode:"agent"|"human",expiresAt?:number}}
 ```
 JPEG maximum 600 KiB decoded, canonical base64 and JPEG signature validation.
 At most 100 refs, names at most 512 characters; page-sourced names use textContent.
-Frame IDs have a 5-second lifetime. Retain only the latest frame: every snapshot
-may rebind @eN references and therefore invalidates all preceding frames. Also
-clear on takeover, renewal, release or mutation.
+Tab inventories contain 1–32 unique `t<N>` IDs, one active entry and text-only
+titles up to 256 characters. Older bridges may omit the inventory. Raw target and
+opener IDs are private. Only owned tabs in the selected identity are listed.
+Frame IDs have a 5-second lifetime. Retain up to four recent frames for pixel
+input; every snapshot invalidates previous @eN references. Clear frames on
+takeover, release or mutation, including every change of tab.
 Input requires a matching, unexpired frame and lease; consume frames before an
 attempt so ambiguous mutations cannot be replayed. Allowed input actions are
-`open`, `click`, `fill`, `press`, `scroll`, `back`, `forward`, `reload`, validated
-through the existing strict browser argument schema. Ref-based actions must use
-refs from that frame. No raw flags/JS/CDP/uploads/state/cookie access.
+`open`, `click`, `fill`, `press`, `scroll`, `back`, `forward`, `reload`, `pointer`,
+`wheel`, `type`, `resize`, `tab_new` (blank), `tab_switch` and `tab_close`, validated
+through the existing strict browser argument schema. A switch or close uses a
+`tabId` from the submitted frame, checked again against current owned targets.
+Closing the last tab is rejected. Ref-based actions must use refs from that frame. No raw flags/JS/CDP/uploads/state/cookie access.
 
 Acquire/renew result `{version:1,nativeSessionId,browserSessionId,leaseId,expiresAt}`.
 Release/input result `{version:1,nativeSessionId,browserSessionId,accepted:true}`.

@@ -1579,6 +1579,7 @@ async function storeBrowserIdleTimeout(path, idleTimeoutMs) {
   }
 }
 
+const browserTabId = (id) => typeof id === "string" && /^t[1-9][0-9]{0,9}$/.test(id);
 function browserRequest(body) {
   const invalid = () => { throw new HttpError(400, "invalid_browser_request", "Invalid browser request"); };
   if (!browserObject(body) || !["acquire", "renew", "release", "input"].includes(body.operation) || !browserId(body.browserSessionId)) invalid();
@@ -1595,8 +1596,9 @@ function browserRequest(body) {
     fields.push("frameId", "request");
     if (!browserId(body.frameId) || !browserObject(body.request)) invalid();
     const p = body.request;
-    const actions = { open: ["url"], click: ["ref"], fill: ["ref", "text"], pointer: ["x", "y"], wheel: ["x", "y", "deltaX", "deltaY"], resize: ["width", "height"], type: ["text"], press: ["key"], scroll: ["direction", "amount"], back: [], forward: [], reload: [] };
-    if (!Object.hasOwn(actions, p.action) || Object.keys(p).some((key) => key !== "action" && !actions[p.action].includes(key))) invalid();
+    const actions = { tab_new: [], tab_switch: ["tabId"], tab_close: ["tabId"], open: ["url"], click: ["ref"], fill: ["ref", "text"], pointer: ["x", "y"], wheel: ["x", "y", "deltaX", "deltaY"], resize: ["width", "height"], type: ["text"], press: ["key"], scroll: ["direction", "amount"], back: [], forward: [], reload: [] };
+    if (typeof p.action !== "string" || !Object.hasOwn(actions, p.action) || Object.keys(p).some((key) => key !== "action" && !actions[p.action].includes(key))) invalid();
+    if (["tab_switch", "tab_close"].includes(p.action) && !browserTabId(p.tabId)) invalid();
     if (["click", "fill"].includes(p.action) && !browserRef(p.ref)) invalid();
     if (p.action === "fill" && (typeof p.text !== "string" || p.text.length > 10000 || p.text.includes("\0"))) invalid();
     if (["pointer", "wheel"].includes(p.action) && (!Number.isInteger(p.x) || p.x < 0 || p.x >= 2560 || !Number.isInteger(p.y) || p.y < 0 || p.y >= 1600)) invalid();
@@ -1648,6 +1650,14 @@ function browserResult(data, operation, nativeSessionId, payload, canControl) {
     const jpeg = Buffer.from(data.data, "base64");
     if (jpeg.length > 600 * 1024 || jpeg.length < 4 || jpeg.toString("base64") !== data.data
       || jpeg[0] !== 0xff || jpeg[1] !== 0xd8 || jpeg[2] !== 0xff) invalid();
+    if (data.tabs !== undefined) {
+      const tabs = data.tabs;
+      if (!Array.isArray(tabs) || !tabs.length || tabs.length > 32
+        || tabs.some(t => !browserObject(t) || !browserTabId(t.tabId) || typeof t.active !== "boolean"
+          || typeof t.title !== "string" || t.title.length > 256 || t.title.includes("\0"))
+        || new Set(tabs.map(t => t.tabId)).size !== tabs.length || tabs.filter(t => t.active).length !== 1) invalid();
+      base.tabs = tabs.map(({ tabId, title, active }) => ({ tabId, title, active }));
+    }
     if (!Array.isArray(data.refs) || data.refs.length > 100) invalid();
     const seen = new Set();
     const refs = data.refs.map((ref) => {
