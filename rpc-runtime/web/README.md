@@ -615,6 +615,24 @@ managed denials remain enforced. Conversations with no saved choice resume off.
 This is separate from Settings' global defaults for future fresh sessions.
 `/auto review` is also retained and displayed as Review, not automatic approval.
 
+### Context window
+
+**Ctx** beside Thinking shows estimated context use and the current limit for
+supported OpenAI and Codex models. While idle, open it to see exact counts and
+choose **Default**, **400,000**, **500,000**, **Maximum**, or **Custom** (enter
+whole tokens, e.g. `456789`). Duplicate choices are omitted. The maximum for
+GPT-6.3 Astra is 1,050,000 on the API and 872,000 on either Codex account.
+Larger requests can cost more or use more allowance. If the conversation won't
+fit, run `/compact` before reducing the limit. Usage can be unknown immediately
+after compaction, until the next response.
+
+The choice is saved per conversation, provider, and model, not in browser storage
+or global defaults. Reopening restores it; fork/revert carry the active budget.
+The change doesn't switch models, clear Fast, rewrite history or rotate the prompt
+cache key. Actual cache reuse still depends on the provider and matching input.
+Older Pi processes without window support don't show this control. Run
+`node web/browser-smoke.mjs --window` for the desktop/mobile control checks.
+
 ### OpenAI fast mode
 
 The active-session toolbar beside Auto offers an opt-in **OpenAI fast mode** toggle

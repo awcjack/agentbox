@@ -542,6 +542,10 @@ patches, even if the Agentbox flake input itself is current.
 See [Pi upgrade verification](docs/pi-upgrade-verification.md) for build and real-RPC
 compatibility checks before deployment.
 
+In Pi RPC, **Ctx** beside the thinking selector shows estimated usage and lets you
+change the active model's context budget for this session. The catalog default
+is unchanged for new sessions. See [context window controls](rpc-runtime/web/README.md#context-window).
+
 OpenAI [Fast mode](https://developers.openai.com/api/docs/guides/fast-mode) is a
 paid service tier, not a lower thinking level or a different model. You can toggle
 it while streaming; the next provider request uses the new choice without

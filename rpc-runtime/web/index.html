@@ -74,7 +74,7 @@
             <textarea id="prompt" rows="1" aria-describedby="prompt-history-hint" role="combobox" aria-autocomplete="list" aria-haspopup="listbox" aria-expanded="false" aria-controls="command-suggestions" placeholder="Ask anything, type / for commands, or ! for shell..." disabled></textarea>
           </div>
           <div class="composer-toolbar">
-            <div class="composer-options"><button type="button" id="attach" class="icon-button" aria-label="Attach files" title="Attach files or drop them on the chat (up to 5 MiB total)" disabled>+</button><input id="image-files" type="file" multiple hidden><span id="shell-badge" class="shell-badge" hidden>Shell</span><label class="sr-only" for="model">Model</label><select id="model" disabled><option>No model selected</option></select><label class="sr-only" for="thinking-level">Thinking level</label><select id="thinking-level" title="Thinking level" disabled><option>Thinking: unavailable</option></select></div>
+            <div class="composer-options"><button type="button" id="attach" class="icon-button" aria-label="Attach files" title="Attach files or drop them on the chat (up to 5 MiB total)" disabled>+</button><input id="image-files" type="file" multiple hidden><span id="shell-badge" class="shell-badge" hidden>Shell</span><label class="sr-only" for="model">Model</label><select id="model" disabled><option>No model selected</option></select><label class="sr-only" for="thinking-level">Thinking level</label><select id="thinking-level" title="Thinking level" disabled><option>Thinking: unavailable</option></select><button type="button" id="context-window" aria-haspopup="dialog" aria-controls="window-dialog" hidden disabled>Context</button></div>
             <div class="send-options"><button id="expand-prompt" class="icon-button" type="button" aria-label="Expand message box" title="Expand message box" aria-expanded="false" aria-controls="prompt">⤢</button><label class="sr-only" for="send-mode">While the agent is working</label><select id="send-mode" hidden><option value="steer">Steer now</option><option value="followUp">Follow up</option></select><button id="stop" class="stop-button" type="button" hidden>Stop</button><button id="send" class="send-button" type="submit" disabled>Send <span aria-hidden="true">&uarr;</span></button></div>
           </div>
         </form>
@@ -107,6 +107,23 @@
       <p id="login-error" class="form-error" role="alert" hidden></p>
       <button id="login-submit" class="primary-button" type="submit">Open workspace <span aria-hidden="true">&rarr;</span></button>
       <span class="dialog-bottom">Same-origin connection. No SSH. Optional local remember.</span>
+    </form>
+  </dialog>
+  <dialog id="window-dialog" aria-labelledby="window-title">
+    <form id="window-form" class="dialog-body" autocomplete="off">
+      <div class="dialog-heading"><span class="dialog-eyebrow">THIS SESSION</span><button type="button" id="window-cancel" class="icon-button" aria-label="Close context window">&times;</button></div>
+      <h2 id="window-title">Context window</h2>
+      <p><span id="window-model"></span><br><strong id="window-usage"></strong></p>
+      <label for="window-preset">Window size</label>
+      <select id="window-preset"></select>
+      <div id="window-custom" hidden>
+        <label for="window-tokens">Custom token count</label>
+        <input id="window-tokens" type="text" inputmode="numeric" aria-describedby="window-range window-error">
+        <span id="window-range" class="field-note"></span>
+      </div>
+      <p>Larger contexts can use more of your allowance or cost more. Smaller windows may trigger compaction sooner.</p>
+      <p class="form-error" id="window-error" role="alert" hidden></p>
+      <button id="window-apply" type="submit" class="primary-button" disabled>Apply to this session</button>
     </form>
   </dialog>
   <dialog id="settings-dialog" aria-labelledby="settings-title">

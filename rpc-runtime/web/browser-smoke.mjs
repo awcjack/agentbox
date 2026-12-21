@@ -34,7 +34,7 @@ function conversationSnapshot(session) {
 }
 let tick = Date.now(), directoryBrowseCalls = 0;
 const json = (response, status, value) => { response.writeHead(status, { "Content-Type": "application/json", "Cache-Control": "no-store" }); response.end(JSON.stringify(value)); };
-const meta = (session) => ({ defaultModel: { scope: "global", model: session.defaultModel || models[1], thinkingLevel: session.defaultThinking || "high", ...(session.legacyDefaults ? {} : { auto: session.defaultAuto ?? false }) }, id: session.id, name: session.name, nativeSessionId: session.nativeSessionId, folder: serverFolders.get(session.nativeSessionId), conversationReplacing: Boolean(session.conversationReplacing), profile: "default", cwd: "/workspace/project", status: "running", activity: session.pendingUi.some((item) => ["confirm", "select"].includes(item.method)) ? "waiting_action" : session.pendingUi.length ? "waiting_reply" : session.streaming ? "running" : "idle", latestEventId: session.cursor, settledEventId: session.settledEventId ?? null, fastMode: session.fastMode === undefined ? { available: true, enabled: false } : session.fastMode, autoMode: session.autoMode === undefined ? { available: true, enabled: false } : session.autoMode, pendingUi: session.pendingUi, createdAt: session.modifiedAt, lastActivityAt: session.modifiedAt });
+const meta = (session) => ({ contextWindowAllowed: true, defaultModel: { scope: "global", model: session.defaultModel || models[1], thinkingLevel: session.defaultThinking || "high", ...(session.legacyDefaults ? {} : { auto: session.defaultAuto ?? false }) }, id: session.id, name: session.name, nativeSessionId: session.nativeSessionId, folder: serverFolders.get(session.nativeSessionId), conversationReplacing: Boolean(session.conversationReplacing), profile: "default", cwd: "/workspace/project", status: "running", activity: session.pendingUi.some((item) => ["confirm", "select"].includes(item.method)) ? "waiting_action" : session.pendingUi.length ? "waiting_reply" : session.streaming ? "running" : "idle", latestEventId: session.cursor, settledEventId: session.settledEventId ?? null, fastMode: session.fastMode === undefined ? { available: true, enabled: false } : session.fastMode, autoMode: session.autoMode === undefined ? { available: true, enabled: false } : session.autoMode, pendingUi: session.pendingUi, createdAt: session.modifiedAt, lastActivityAt: session.modifiedAt });
 function emit(session, event) {
   const frame = `id: ${++session.cursor}\nevent: pi\ndata: ${JSON.stringify(event)}\n\n`;
   session.events.push({ id: session.cursor, frame });
@@ -230,7 +230,7 @@ const server = createServer(async (request, response) => {
     }
     calls.push({ id: session.id, command: body });
     let data;
-    if (body.type === "get_state") data = { sessionId: session.nativeSessionId, sessionName: session.name, model: session.model, thinkingLevel: session.thinkingLevel || "off", isStreaming: session.streaming, pendingMessageCount: session.queued.length };
+    if (body.type === "get_state") data = { sessionId: session.nativeSessionId, sessionName: session.name, model: { ...session.model, contextWindow: session.windowTokens || 272000 }, contextLimits: session.contextLimits, thinkingLevel: session.thinkingLevel || "off", isStreaming: session.streaming, pendingMessageCount: session.queued.length };
     else if (body.type === "get_messages") {
       if (session.holdInitialSnapshot && !session.initialSnapshotResponse) {
         session.initialSnapshotResponse = response;
@@ -258,6 +258,12 @@ const server = createServer(async (request, response) => {
     else if (body.type === "set_model") {
       session.model = models.find((model) => model.id === body.modelId); data = session.model;
       if (!availableThinking(session).includes(session.thinkingLevel)) session.thinkingLevel = "off";
+    }
+    else if (body.type === "set_context_window") {
+      assert.equal(request.headers["x-pi-session-id"], session.nativeSessionId);
+      assert.equal(body.provider, session.model.provider);
+      assert.equal(body.modelId, session.model.id);
+      session.windowTokens = body.tokens;
     }
     else if (body.type === "set_thinking_level") {
       assert.ok(availableThinking(session).includes(body.level), "only supported levels are sent");
@@ -806,6 +812,46 @@ try {
       await page.goto(origin); await login(page, "wrong-token");
       assert.equal(await page.locator("#token").inputValue(), "");
       await login(page); await noOverflow(page);
+      if (process.argv.includes("--window")) {
+        await openSidebar(); await page.locator("#new-session").click();
+        await page.locator("#new-name").fill(`${label} context test`);
+        await page.locator("#create-session").click();
+        await until(() => page.locator("#fast-mode").isEnabled(), "session ready");
+        const session = [...sessions.values()].find((s) => s.name === `${label} context test`);
+        await page.locator("#prompt").fill("Keep this draft");
+        const button = page.locator("#context-window");
+        assert.equal(await button.isVisible(), false, "unsupported models");
+        session.contextLimits = { defaultTokens: 272000, minTokens: 64000, maxTokens: 872000, usedTokens: 218000 };
+        emit(session, { type: "response", command: "set_context_window", success: true });
+        await button.click();
+        assert.match(await page.locator("#window-usage").textContent(), /218,000 \/ 272,000/);
+        await page.locator("#window-preset").selectOption("custom");
+        for (const value of ["110000", "872001", "450000.5"]) {
+          await page.locator("#window-tokens").fill(value);
+          assert.equal(await page.locator("#window-apply").isDisabled(), true);
+        }
+        await page.locator("#window-tokens").fill("456789");
+        await page.locator("#window-apply").click();
+        await until(() => button.getAttribute("title").then((v) => v.includes("456,789")), "confirmed custom window");
+        await noOverflow(page);
+        await button.click();
+        assert.equal(await page.locator("#window-tokens").inputValue(), "456789");
+        await page.locator("#window-preset").selectOption("default");
+        await page.locator("#window-apply").click();
+        await until(() => button.getAttribute("title").then((v) => v.includes("272,000")), "restored default");
+        assert.deepEqual(calls.filter((call) => call.id === session.id && call.command?.type === "set_context_window").map((call) => call.command.tokens), [456789, null]);
+        session.streaming = true;
+        emit(session, { type: "agent_start" });
+        await until(() => button.isDisabled(), "window locked during streaming");
+        await clickAction("fast-mode");
+        await until(() => page.locator("#fast-mode").getAttribute("aria-pressed").then((v) => v === "true"), "Fast during streaming");
+        assert.equal(await page.locator("#stop").isVisible(), true, "Fast did not stop the run");
+        assert.equal(await page.locator("#prompt").inputValue(), "Keep this draft");
+        await noOverflow(page);
+        assert.deepEqual(errors, []);
+        console.log(`${label} context window and streaming Fast passed`);
+        continue;
+      }
       if (label === "desktop") {
         const handle = page.locator("#sidebar-resizer"), box = await handle.boundingBox();
         const before = await page.locator("#sidebar").evaluate((node) => node.getBoundingClientRect().width);

@@ -10,6 +10,7 @@ import { accumulateChange, changesFromTool, createChangeAccumulator, formatDiffC
 import { findFilePreview, isMarkdownPath, pathBreadcrumb } from "./context-pane.mjs";
 import { archiveCommand, bangCommand, compactCommand, turnActivity, downloadCommand, commandQuery, commandSuggestions, fastModeControl } from "./commands.mjs";
 import { thinkingLevels, thinkingModelKey } from "./thinking.mjs";
+import { mountContextWindow } from "./context-window.mjs";
 import { readAttachments, attachmentMessage, uploadAttachments, initComposerFileDrop } from "./attachments.mjs";
 import { sessionTitle } from "./session-title.mjs";
 import { modelKey, readHiddenModels, saveHiddenModels, visibleModels } from "./model-visibility.mjs";
@@ -219,6 +220,21 @@ function syncBrowserPane(ctx) {
 function canDownloadFile(ctx) {
   return canWrite(ctx, "prompt") && Boolean(ctx.meta.nativeSessionId);
 }
+const renderContextWindow = mountContextWindow({ $,
+  canEdit: (ctx) => canChangeConversation(ctx, { command: "set_context_window" }) && !ctx.bash?.running,
+  async save(ctx, nativeId, command) {
+    ctx.record.settingsBusy = true;
+    updateControls();
+    try {
+      await rpc(ctx, command, true, nativeId);
+    } catch (error) {
+      report(error, ctx, { write: true, command: command.type, ambiguous: true });
+    } finally {
+      ctx.record.settingsBusy = false;
+      if (current?.record === ctx.record) { updateControls(); requestRefresh(current); }
+    }
+  },
+});
 function updateControls() {
   const ctx = current;
   $("open-file").disabled = !canDownloadFile(ctx) || Boolean(ctx?.record.downloading);
@@ -283,6 +299,7 @@ function updateControls() {
   $("attach").hidden = shellMode;
   $("model").hidden = shellMode;
   $("thinking-level").hidden = shellMode;
+  renderContextWindow(ctx, shellMode);
   $("prompt").placeholder = shellMode
     ? (shellDraft.excludeFromContext ? "!!command — run shell, hide output from the model" : "!command — run shell immediately")
     : messagePlaceholder();
@@ -1922,8 +1939,8 @@ function handleSessionEvent(ctx, event) {
       showNotice(event.error || "The agent process has ended. Resume a saved session to continue.", true);
       ctx.streamController.abort(); updateControls();
     }
-  } else if (type === "response" && ["set_model", "cycle_model", "set_thinking_level", "cycle_thinking_level", "set_session_name", "abort", "abort_bash", "bash", "compact", "prompt", "steer", "follow_up", "clear_queue"].includes(event.command)) {
-    if (["set_model", "cycle_model", "set_thinking_level", "cycle_thinking_level"].includes(event.command)) ctx.stateRevision++;
+  } else if (type === "response" && ["set_model", "cycle_model", "set_context_window", "set_thinking_level", "cycle_thinking_level", "set_session_name", "abort", "abort_bash", "bash", "compact", "prompt", "steer", "follow_up", "clear_queue"].includes(event.command)) {
+    if (["set_model", "cycle_model", "set_context_window", "set_thinking_level", "cycle_thinking_level"].includes(event.command)) ctx.stateRevision++;
     if (["set_model", "cycle_model"].includes(event.command)) ctx.thinkingCatalog = null;
     if (["bash", "abort_bash"].includes(event.command)) ctx.bash = null;
     updateControls(); requestRefresh(ctx);
