@@ -774,6 +774,12 @@ button.file-changes-path:hover { color: var(--accent); text-decoration: underlin
 .file-preview img { display: block; max-width: 100%; max-height: 60dvh; object-fit: contain; margin: auto; }
 .file-preview iframe { display: block; width: 100%; height: 60dvh; border: 0; background: white; }
 
+/* Scale pane contents, not the viewport grid or the pixel-mapped browser preview.
+   Keep the mobile tab sheet's 44px touch targets at full size. */
+:root { --ui-scale: 0.95; }
+.sidebar, .main, .context-pane, dialog:not(.tabs-dialog) { zoom: var(--ui-scale); }
+.browser-panel { zoom: calc(1 / var(--ui-scale)); }
+
 /* The sidebar and preview can leave a phone-sized chat on a desktop. */
 .main { container: chat / inline-size; overflow: auto; }
 /* Keep a scrollable transcript even when little height remains above the prompt. */
@@ -836,10 +842,11 @@ button.file-changes-path:hover { color: var(--accent); text-decoration: underlin
   .topbar .status-pill { font-size: 8px; letter-spacing: 0; padding: 5px; white-space: nowrap; }
   #open-drawer, #close-drawer { width: 40px; height: 40px; }
   .session-tabs { display: none; }
-  #open-tabs { display: inline-flex; position: relative; width: 44px; height: 44px; }
+  #open-tabs, #actions-toggle { width: calc(44px / var(--ui-scale)); min-height: calc(44px / var(--ui-scale)); }
+  #open-tabs { display: inline-flex; position: relative; }
   #open-tabs-count { display: grid; place-items: center; min-width: 23px; height: 23px; padding: 0 2px; border: 1.5px solid currentColor; border-radius: 5px; font: 600 11px var(--mono); }
   #open-tabs[data-attention="true"]::after { content: ""; position: absolute; top: 5px; right: 5px; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); }
-  #actions-toggle { width: 44px; min-height: 44px; padding: 0; border: 0; }
+  #actions-toggle { padding: 0; border: 0; }
   #actions-toggle .actions-label { display: none; }
   #actions-toggle .actions-icon { display: inline; font-size: 24px; line-height: 1; }
   .tabs-dialog { padding-bottom: 0; }
