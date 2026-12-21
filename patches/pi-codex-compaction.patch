@@ -64,7 +64,74 @@
  	if (room < MIN_OUTPUT_WITH_RATIO_MARGIN) {
 --- a/packages/coding-agent/src/core/agent-session.ts
 +++ b/packages/coding-agent/src/core/agent-session.ts
-@@ -3352,6 +3352,14 @@
+@@ -34,3 +34,3 @@
+ } from "@earendil-works/pi-agent-core";
+-import { contentText, getCurrentSystemMessage, getCurrentTools, retryDelayMs } from "@earendil-works/pi-ai";
++import { contentText, getCurrentSystemMessage, getCurrentTools, normalizeContext, retryDelayMs } from "@earendil-works/pi-ai";
+ import type {
+@@ -59,3 +59,4 @@
+ } from "@earendil-works/pi-ai/compat";
++import { clampMaxTokensToContext } from "@earendil-works/pi-ai/api/simple-options";
+ import { getThemeByName, theme } from "../modes/interactive/theme/theme.ts";
+ import { stripFrontmatter } from "../utils/frontmatter.ts";
+@@ -855,8 +856,55 @@
+ 	private _exceedsCompactionThreshold(model: Model<any>, projection: SessionProjection): boolean {
+ 		if (model.contextWindow <= 0) return false;
++		const settings = this.settingsManager.getCompactionSettings(this.model);
++		// The session uses chars/4, but the provider budgets tool results at
++		// chars/3.5. Across a batch that difference can exhaust the reserve.
++		if (settings.enabled && this._codexBatchNeedsRoom(model, projection.messages, settings.reserveTokens)) return true;
+ 		return shouldCompact(
+ 			estimateProjectedContextTokens(projection, this.sessionManager.getBranch()).tokens,
+ 			model.contextWindow,
+-			this.settingsManager.getCompactionSettings(this.model),
++			settings,
+ 		);
++	}
++
++	private _codexBatchNeedsRoom(model: Model<any>, messages: AgentMessage[], reserveTokens: number): boolean {
++		if (model.api !== "openai-codex-responses" || messages.at(-1)?.role !== "toolResult" ||
++			messages.at(-2)?.role !== "toolResult") return false;
++		const target = Math.min(8192, reserveTokens, model.maxTokens);
++		const context = normalizeContext({ messages: convertToLlm(messages) });
++		return clampMaxTokensToContext(model, context, model.maxTokens) < target;
++	}
++
++	// A compaction cut cannot split an assistant call from its results. Even
++	// after summarizing everything else, a parallel batch can consume the
++	// entire Codex answer budget. Keep raw history and call IDs intact.
++	private _fitCodexToolBatch(model: Model<any>, reserveTokens: number): void {
++		if (model.api !== "openai-codex-responses") return;
++		const projection = this.sessionManager.buildSessionProjection();
++		const messages = projection.messages.slice();
++		if (!this._codexBatchNeedsRoom(model, messages, reserveTokens)) return;
++		const start = messages.findLastIndex((message) => message.role !== "toolResult") + 1;
++		const batch = messages.slice(start).filter((message) => message.role === "toolResult");
++
++		// Try successively smaller previews, keeping short results and images
++		// whole. Don't discard anything if even small previews wouldn't help.
++		const marker = "\n[Middle omitted to fit parallel tool results in context]\n";
++		for (let limit = 32768; limit >= 1024; limit /= 2) {
++			const edits: SessionBoundaryDraft[] = [];
++			for (const [index, result] of batch.entries()) {
++				if (!result.content.some((block) => block.type === "text" && block.text.length > limit)) continue;
++				const content = result.content.map((block) => {
++					if (block.type !== "text" || block.text.length <= limit) return block;
++					const half = Math.floor((limit - marker.length) / 2);
++					return { ...block, text: (block.text.slice(0, half) + marker + block.text.slice(-half)).toWellFormed() };
++				});
++				const entry = projection.entries.find((entry) => entry.messages.includes(result));
++				if (!entry) return;
++				edits.push({ type: "context_edit", targetId: entry.sourceEntry.id, replacement: { content } });
++				messages[start + index] = { ...result, content };
++			}
++			if (edits.length && !this._codexBatchNeedsRoom(model, messages, reserveTokens)) {
++				this._commitBoundaryDrafts(edits);
++				return;
++			}
++		}
+ 	}
+@@ -3352,6 +3400,14 @@
  			const pathEntries = this.sessionManager.getBranch();
  			const preparation = prepareCompaction(pathEntries, settings);
  			if (!preparation) {
@@ -79,3 +146,9 @@
  				return false;
  			}
  
+@@ -3419,4 +3475,5 @@
+ 			this.sessionManager.appendCompaction(summary, firstKeptEntryId, tokensBefore, details, fromExtension, usage);
++			if (!fromExtension) this._fitCodexToolBatch(model, settings.reserveTokens);
+ 			const newEntries = this.sessionManager.getEntries();
+ 			this._refreshFinalizedContext();
+ 			const estimatedTokensAfter = estimateMessagesTokens(this.sessionManager.buildSessionProjection().messages);
