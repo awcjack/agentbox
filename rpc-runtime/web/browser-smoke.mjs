@@ -269,7 +269,6 @@ const server = createServer(async (request, response) => {
       if (/^\/fast (on|off)$/.test(body.message)) {
         assert.equal(request.headers["x-pi-session-id"], session.nativeSessionId, "fast settings retain native identity");
         assert.deepEqual(Object.keys(body).sort(), ["message", "type"], "fast settings exclude draft/images/queue behavior");
-        assert.equal(session.streaming, false, "fast settings run idle only");
         if (session.holdFast) await new Promise((resolve) => { session.releaseFast = resolve; });
         if (!session.ignoreFast) session.fastMode = { available: true, enabled: body.message === "/fast on" };
         emit(session, { type: "extension_ui_request", method: "setStatus", statusKey: "agentbox-fast", statusText: JSON.stringify(session.fastMode) });

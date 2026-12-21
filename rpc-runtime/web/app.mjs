@@ -180,8 +180,10 @@ function canCompact(ctx) {
   return canWrite(ctx, "compact") && ctx.meta.compactAllowed === true && !ctx.meta.promptPending && !isCompacting(ctx)
     && !ctx.state.isStreaming && !ctx.bash?.running && !ctx.state.pendingMessageCount && !ctx.meta.pendingUi?.length;
 }
-function canChangeConversation(ctx) {
-  return canWrite(ctx) && !ctx.meta.promptPending && !ctx.state.isStreaming && !isCompacting(ctx) && !ctx.state.pendingMessageCount && !ctx.meta.pendingUi?.length && !ctx.record.sending && !ctx.record.readingImages && !ctx.record.autoModeBusy && !ctx.modelBusy && !ctx.thinkingBusy;
+function canChangeConversation(ctx, { allowStreaming = false, command = "prompt" } = {}) {
+  return canWrite(ctx, command) && !ctx.meta.promptPending && !isCompacting(ctx)
+    && (allowStreaming || (!ctx.state.isStreaming && !ctx.state.pendingMessageCount))
+    && !ctx.meta.pendingUi?.length && !ctx.record.sending && !ctx.record.readingImages && !ctx.record.autoModeBusy && !ctx.modelBusy && !ctx.thinkingBusy;
 }
 function canExportConversation(ctx) {
   return Boolean(ctx && active(ctx) && ctx.ready && ctx.online && ctx.meta?.status === "running"
@@ -257,7 +259,7 @@ function updateControls() {
   $("end-session").textContent = ctx?.record.ending ? "Ending..." : "End & archive";
   const fastMode = ctx?.meta?.fastMode;
   const fastSupported = fastMode?.available === true;
-  const fastControl = fastModeControl(fastMode, { supported: fastSupported, writable: canChangeConversation(ctx), refreshing: Boolean(ctx?.fastModeRefresh) });
+  const fastControl = fastModeControl(fastMode, { supported: fastSupported, writable: canChangeConversation(ctx, { allowStreaming: true }), refreshing: Boolean(ctx?.fastModeRefresh) });
   $("fast-mode").disabled = fastControl.disabled;
   $("fast-mode").setAttribute("aria-pressed", String(fastControl.pressed));
   $("fast-mode").textContent = fastControl.text;
@@ -2538,7 +2540,7 @@ $("settings-dialog").addEventListener("close", () => {
 });
 async function runSettingsCommand(command, args = "", target = settingsTarget) {
   const ctx = target?.ctx, ownEpoch = epoch;
-  if (!ctx || target.nativeId !== ctx.meta.nativeSessionId || !canChangeConversation(ctx) || ctx.record.settingsBusy
+  if (!ctx || target.nativeId !== ctx.meta.nativeSessionId || !canChangeConversation(ctx, { allowStreaming: command === "fast" }) || ctx.record.settingsBusy
     || (command !== "fast" && !ctx.commands?.some((item) => item.name === command))) return;
   if (command === "fast" && (ctx.fastModeRefresh || ctx.meta.fastMode?.available !== true || typeof ctx.meta.fastMode?.enabled !== "boolean")) return;
   // Share the prompt lock without touching the composer draft. Close the modal

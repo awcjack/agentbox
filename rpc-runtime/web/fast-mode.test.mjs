@@ -74,10 +74,20 @@ test("active-session click needs no Settings/catalog, excludes draft/images, and
   assert.equal(h.calls[1].body.message, "/fast off");
   assert.deepEqual(a.record.draft, { text: "keep", images: ["image"] });
 });
+test("Fast can switch mid-stream without interrupting or steering the run", async () => {
+  const h = harness(), a = session("a"); h.current = a;
+  a.state.isStreaming = true; a.state.pendingMessageCount = 2;
+  assert.equal(h.canChangeConversation(a), false, "other settings still require idle");
+  await h.click();
+  assert.deepEqual(h.calls.map(({ body }) => JSON.stringify(body)), ['{"type":"prompt","message":"/fast on"}']);
+  assert.equal(a.state.isStreaming, true);
+  assert.equal(a.meta.fastMode.enabled, false, "wait for confirmed metadata");
+});
 test("actual fast click rejects busy, read-only, unknown, unavailable and refreshing sessions", async () => {
   const guards = [
     (h, a) => { h.readOnly = true; },
-    (h, a) => { a.state.isStreaming = true; },
+    (h, a) => { a.state.isCompacting = true; },
+    (h, a) => { a.meta.promptPending = true; },
     (h, a) => { a.record.readingImages = true; },
     (h, a) => { a.record.settingsBusy = true; },
     (h, a) => { a.meta.fastMode = null; },

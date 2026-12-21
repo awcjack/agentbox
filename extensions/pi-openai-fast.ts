@@ -74,10 +74,8 @@ export default function openaiFast(pi: ExtensionAPI) {
         return;
       }
       if (action !== "status") {
-        if (!ctx.isIdle()) {
-          ctx.ui.notify("Wait for the agent to finish before changing fast mode.", "error");
-          return;
-        }
+        // Pi handles extension commands even while streaming. The payload hook
+        // below snapshots this choice for the next request, not the one in flight.
         if (action === "on" && !available(ctx)) {
           ctx.ui.notify("Fast mode is only available for native OpenAI and Codex providers.", "error");
           return;

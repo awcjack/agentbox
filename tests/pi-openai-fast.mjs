@@ -48,8 +48,14 @@ for (const provider of ["openai", "openai-codex", "codex-work"]) {
 }
 await command.handler("on", ctx);
 idle = false;
+const inFlight = await request();
 await command.handler("off", ctx);
-assert.equal(status.enabled, true, "cannot change tier during a turn");
+assert.equal(status.enabled, false);
+assert.equal(query(bus), false);
+assert.equal(inFlight.service_tier, "priority", "does not rewrite a request in flight");
+assert.equal(await request(), undefined, "the next request uses standard service");
+await command.handler("on", ctx);
+assert.equal((await request()).service_tier, "priority", "can opt in without stopping a turn");
 idle = true;
 for (const type of ["model_select", "session_start", "session_switch", "session_fork"]) {
   await command.handler("on", ctx);

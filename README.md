@@ -543,8 +543,9 @@ See [Pi upgrade verification](docs/pi-upgrade-verification.md) for build and rea
 compatibility checks before deployment.
 
 OpenAI [Fast mode](https://developers.openai.com/api/docs/guides/fast-mode) is a
-paid service tier, not a lower thinking level or a different model. Enable it
-while idle using **Fast** beside Auto in the active session's toolbar, or use `/fast on`, `/fast off`,
+paid service tier, not a lower thinking level or a different model. You can toggle
+it while streaming; the next provider request uses the new choice without
+interrupting the current request. Use **Fast** beside Auto in the active session's toolbar, or `/fast on`, `/fast off`,
 and `/fast status` in Pi. The managed extension sets `service_tier: "priority"`
 in the actual request payload for native OpenAI, personal Codex, and Codex Work;
 custom/proxy providers are excluded. It defaults **off** and resets when the model

@@ -625,8 +625,10 @@ choice; changing the selected model turns Fast off. It is not a browser or
 future-session default. Managed subagents inherit the parent's live mode at spawn,
 including resumed jobs; existing children are not changed retroactively. A child
 using an unsupported provider does not send the premium tier. The control sends `/fast on` or `/fast off` through the native-conversation-bound
-prompt RPC without sending the draft or attachments. It requires an idle, writable
-session and confirmed available `session.fastMode` metadata (which establishes
+prompt RPC without sending the draft or attachments. You can toggle while the
+agent streams. The next provider request (possibly in the same turn after a tool
+call) uses the new choice; an in-flight request is not interrupted or repriced.
+It requires a writable session and confirmed available `session.fastMode` metadata (which establishes
 extension support without opening Settings or loading the command catalog).
 Unknown or unsupported sessions cannot enable it. Prompt acceptance never optimistically
 enables fast mode: the UI waits for refreshed metadata, including refreshes triggered
