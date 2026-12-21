@@ -1,0 +1,39 @@
+Expose Chromium's opener relationship to the managed tab inventory. A pinned
+session sees other sessions' targets too, so an unknown tab cannot be adopted
+just because it appeared during a click. Keep the lookup in the existing daemon.
+
+--- a/cli/src/native/actions.rs
++++ b/cli/src/native/actions.rs
+@@ -4945,5 +4945,8 @@
+     state.session_setup = SessionSetup::from_launch_options(&options);
+-    let mgr = BrowserManager::launch(options, engine.as_deref()).await?;
++    let mut mgr = BrowserManager::launch(options, engine.as_deref()).await?;
++    // Local launches need the same no-steal behavior as CDP attachments.
++    // Otherwise a discovered popup can silently redirect an in-flight input.
++    mgr.set_pin_tab(state.pin_tab);
+     state.reset_input_state();
+     state.browser = Some(mgr);
+     state.launch_identity = Some(state.settings.launch_identity());
+@@ -8311,5 +8314,21 @@
+ async fn handle_tab_list(state: &DaemonState) -> Result<Value, String> {
+     let mgr = state.browser.as_ref().ok_or("Browser not launched")?;
+-    let tabs = mgr.tab_list();
++    let mut tabs = mgr.tab_list();
++    let targets = mgr.client.send_command("Target.getTargets", None, None).await?;
++    if let Some(infos) = targets["targetInfos"].as_array() {
++        let by_id: std::collections::HashMap<_, _> = infos.iter()
++            .filter_map(|info| Some((info["targetId"].as_str()?, info)))
++            .collect();
++        for tab in &mut tabs {
++            if let Some(info) = tab["targetId"].as_str().and_then(|id| by_id.get(id)) {
++                if info["openerId"].is_string() {
++                    tab["openerId"] = info["openerId"].clone();
++                }
++                if info["title"].is_string() {
++                    tab["title"] = info["title"].clone();
++                }
++            }
++        }
++    }
+     Ok(json!({ "tabs": tabs }))
+ }

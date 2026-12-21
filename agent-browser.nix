@@ -24,6 +24,7 @@ rustPlatform.buildRustPackage (finalAttrs: {
     ./patches/agent-browser-preserve-sandbox.patch
     ./patches/agent-browser-no-auto-stream.patch
     ./patches/agent-browser-implicit-launch-policy.patch
+    ./patches/agent-browser-tab-openers.patch
   ];
 
   nativeBuildInputs = [ python3 ];
