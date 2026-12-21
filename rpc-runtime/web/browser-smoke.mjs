@@ -364,6 +364,18 @@ async function responsiveSmoke() {
   const preview = page.locator(".browser-viewport");
   const browserResize = page.getByRole("button", { name: "Resize browser preview and pane" });
   const mainInert = () => page.locator(".main").evaluate((node) => node.inert);
+  async function checkSplit() {
+    await noOverflow(page);
+    const chat = await page.locator(".main").boundingBox(), preview = await pane.boundingBox();
+    const { width, height } = page.viewportSize();
+    assert.equal(chat.x + chat.width, preview.x, "preview does not cover the conversation");
+    assert.equal(preview.x + preview.width, width, "preview fits the viewport");
+    assert.equal(await mainInert(), false);
+    assert.equal(await toggle.isVisible(), true, "actions collapse in a narrow conversation on desktop");
+    const send = await el("send").boundingBox();
+    assert.ok(send.x + send.width <= preview.x && send.y + send.height <= height, "send stays on screen");
+    assert.ok(await el("composer").evaluate(node => node.scrollWidth <= node.clientWidth), "toolbar fits the composer");
+  }
   const focused = (locator) => locator.evaluate((node) => node === document.activeElement);
   try {
     await page.goto(origin); await login(page); await noOverflow(page);
@@ -446,6 +458,10 @@ async function responsiveSmoke() {
     assert.equal(await el("open-browser").isVisible(), true, "desktop keeps inline actions");
     await el("open-browser").click();
     await page.getByRole("button", { name: "Expand preview", exact: true }).click();
+    await checkSplit();
+    await toggle.click(); await el("auto-mode").waitFor();
+    await page.keyboard.press("Escape");
+    assert.equal(await focused(toggle), true);
     await browserResize.scrollIntoViewIfNeeded();
     const beforePane = await pane.boundingBox(), beforePreview = await preview.boundingBox();
     const corner = await browserResize.boundingBox();
@@ -467,8 +483,16 @@ async function responsiveSmoke() {
     assert.equal(await mainInert(), false, "desktop keeps the composer available alongside the preview");
     assert.equal(await el("context-resizer").isVisible(), true);
     await noOverflow(page); await screenshot("desktop");
+    await page.setViewportSize({ width: 1024, height: 600 });
+    await checkSplit();
+    await page.setViewportSize({ width: 1536, height: 864 });
+    await el("context-resizer").press("End");
+    await checkSplit();
+    await close.click();
+    assert.equal(await toggle.isVisible(), false, "inline actions return when the preview closes");
+    assert.equal(await prompt.inputValue(), "Draft survives responsive views");
     assert.deepEqual(errors, []); assert.deepEqual(serverErrors, []);
-    console.log("Responsive browser smoke passed: 320px and 390px phones, 667px landscape, 768px tablet, 1440px desktop");
+    console.log("Responsive browser smoke passed: 320px and 390px phones, 667px landscape, 768px tablet, 1024px/1440px/1536px desktop splits");
   } finally { await context.close(); }
 }
 

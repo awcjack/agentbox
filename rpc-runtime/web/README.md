@@ -93,12 +93,13 @@ level (not the current session's values). Model/default-auto saves, subagent con
 sidebar preferences and model visibility remain available in the modal.
 
 - Responsive chat workspace with profile filtering, named sessions, and
-  persisted-history resume. At 1000px and below, **Actions** contains the session
-  controls, including Browser, Open file, Export JSON, and End & archive. At
+  persisted-history resume. When the conversation column is narrow, **Actions**
+  groups the session controls, including Browser, Open file, Export JSON, and End & archive. At
   720px and below, the sidebar becomes a **Sessions** drawer and file and Browser
   previews fill the workspace. On tablets, previews fill the conversation column
   while leaving the sidebar available. Close the preview to return to the same draft.
-  Wider layouts keep the resizable sidebar and inline actions. The charcoal sidebar lists
+  Above 1000px, previews sit beside the conversation. Resizing either side pane
+  adjusts the header and composer to the remaining space. The charcoal sidebar lists
   browser **Recents** first, then **Projects** (one root per configured/discovered
   profile, with that profile's cwd), then a quieter **Archived** disclosure.
   Archiving removes a conversation from Recents (and from this browser's saved
@@ -542,7 +543,8 @@ SMOKE_OUTPUT_DIR=/tmp/opencode-work/opencode node web/browser-smoke.mjs
 
 Pass `--responsive` to run the layout smoke and write `pi-responsive-*.png`
 for phones (320×640 and 390×844), landscape (667×375), tablet (768×1024), and
-desktop (1440×1000). It exercises the session drawer and actions, long Markdown,
+desktop (1440×1000). It also checks split panes at 1024×600 and 1536×864.
+It exercises the session drawer and actions, long Markdown,
 file downloads, the Browser panel, landscape approval, and draft preservation
 while resizing. Use `node web/browser-smoke.mjs --serve` for manual verification
 without Playwright; open `http://127.0.0.1:4173` (or set `PORT`) and use the

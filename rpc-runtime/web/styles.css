@@ -338,19 +338,16 @@ button.file-changes-path:hover { color: var(--accent); text-decoration: underlin
   border-left: 1px solid var(--border);
 }
 .workspace.context-open .context-pane { display: flex; }
-@media (min-width: 1100px) {
+/* Only overlay the conversation where the app also makes it inert. On desktop,
+   use the same clamped sidebar width for the track and the preview limit. */
+@media (width > 1000px) {
   .workspace.context-open {
-    grid-template-columns: clamp(64px, var(--sidebar-width, var(--sidebar-default-width, 260px)), min(480px, calc(100vw - 720px))) minmax(280px, 1fr) minmax(240px, min(var(--context-width, min(42vw, 560px)), calc(100vw - clamp(64px, var(--sidebar-width, 260px), 480px) - 280px)));
+    --split-sidebar: clamp(64px, var(--sidebar-width, var(--sidebar-default-width)), min(480px, 100% - 720px));
+    --preview-default: min(42vw, 560px);
+    grid-template-columns: var(--split-sidebar) minmax(280px, 1fr)
+      minmax(240px, min(var(--context-width, var(--preview-default)), 100% - var(--split-sidebar) - 280px));
   }
-}
-@media (max-width: 1099px) {
-  .workspace.context-open .context-pane {
-    position: absolute;
-    inset: 0 0 0 auto;
-    width: min(100vw, var(--context-width, 420px));
-    z-index: 15;
-    box-shadow: -12px 0 40px #0008;
-  }
+  .workspace.context-open:has(.browser-viewport.is-expanded) { --preview-default: 55vw; }
 }
 .context-resizer { position: absolute; inset: 0 auto 0 -5px; width: 10px; z-index: 16; cursor: col-resize; touch-action: none; }
 .context-resizer:hover, .context-resizer:focus-visible, .context-resizing .context-resizer { background: var(--accent); }
@@ -728,15 +725,6 @@ button.file-changes-path:hover { color: var(--accent); text-decoration: underlin
 .browser-frame[data-stale="true"] { opacity: .55; }
 .browser-viewport { position: relative; width: 100%; min-width: min(240px, 100%); min-height: 160px; aspect-ratio: 16 / 9; max-width: 100%; max-height: 75dvh; overflow: hidden; border: 1px solid #333; border-radius: 8px; background: #090909; }
 .browser-viewport.is-expanded { height: min(65dvh, 720px); }
-/* Expand within the desktop workspace: keep sessions, conversation and composer accessible. */
-@media (min-width: 1001px) {
-  .workspace.context-open:has(.browser-viewport.is-expanded) {
-    grid-template-columns: clamp(64px, var(--sidebar-width, var(--sidebar-default-width, 260px)), min(480px, calc(100vw - 620px))) minmax(280px, 1fr) minmax(240px, min(var(--context-width, 55vw), calc(100vw - clamp(64px, var(--sidebar-width, 260px), max(64px, calc(100vw - 620px))) - 280px)));
-  }
-  .workspace.context-open:has(.browser-viewport.is-expanded) .context-pane {
-    position: relative; width: auto; box-shadow: none;
-  }
-}
 .browser-viewport.is-fullscreen { position: fixed; left: 16px; top: 64px; width: calc(100vw - 32px); height: calc(100dvh - 80px); max-width: calc(100vw - 32px); max-height: calc(100dvh - 80px); resize: none; z-index: 40; box-shadow: 0 0 0 100vmax #000c; }
 .browser-viewport .browser-control-row { position: absolute; left: 8px; bottom: 8px; z-index: 2; gap: 4px; padding: 4px; background: #141414e8; border: 1px solid #555; border-radius: 8px; backdrop-filter: blur(8px); }
 .browser-control-row .text-button { padding: 6px 8px; color: #eee; }
@@ -786,7 +774,11 @@ button.file-changes-path:hover { color: var(--accent); text-decoration: underlin
 .file-preview img { display: block; max-width: 100%; max-height: 60dvh; object-fit: contain; margin: auto; }
 .file-preview iframe { display: block; width: 100%; height: 60dvh; border: 0; background: white; }
 
-/* Keep the same controls inline at desktop sizes, behind a disclosure on narrow screens. */
+/* The sidebar and preview can leave a phone-sized chat on a desktop. */
+.main { container: chat / inline-size; overflow: auto; }
+/* Keep a scrollable transcript even when little height remains above the prompt. */
+.conversation { min-height: min(12dvh, 64px); }
+.attachments { max-height: 18dvh; overflow-y: auto; overscroll-behavior: contain; }
 .session-tools { display: contents; }
 #actions-toggle, #open-tabs, .actions-icon { display: none; }
 .tabs-dialog { margin: auto auto 0; width: min(520px, 100%); max-width: 100%; max-height: min(75dvh, 640px); border-radius: 18px 18px 0 0; }
@@ -805,7 +797,7 @@ button.file-changes-path:hover { color: var(--accent); text-decoration: underlin
 .mobile-tab-close { flex-shrink: 0; width: 44px; height: 44px; margin-right: 4px; font-size: 24px; color: var(--muted); border-radius: 8px; }
 .mobile-tab-close:hover { background: var(--raised); }
 .mobile-tab-row button:focus-visible { outline-offset: -3px; }
-@media (max-width: 1000px) {
+@container chat (max-width: 820px) {
   .topbar { position: relative; gap: 8px; padding: 0 12px; }
   #actions-toggle {
     display: block; flex-shrink: 0; min-height: 40px; padding: 0 10px;
@@ -824,15 +816,17 @@ button.file-changes-path:hover { color: var(--accent); text-decoration: underlin
   .session-tools .text-button { border-radius: 5px; color: var(--text); }
   .session-tools .text-button:hover:not(:disabled) { background: var(--raised); }
   .session-tools button:focus-visible { outline-offset: -2px; }
+}
+@media (max-width: 1000px) {
+  .workspace.context-open .context-pane { z-index: 15; }
   .context-resizer { display: none; }
   .browser-viewport:not(.is-fullscreen) { height: auto !important; }
   .browser-viewport.is-expanded { min-height: min(50dvh, 460px); }
   .browser-resize-handle, .browser-desktop-hint { display: none; }
 }
-@media (min-width: 721px) and (max-width: 1000px) {
+@media (720px < width <= 1000px) {
   /* Use the conversation column without squeezing it beside the preview. */
   .workspace.context-open .main, .workspace.context-open .context-pane { grid-area: 1 / 2; }
-  .workspace.context-open .context-pane { position: relative; inset: auto; width: auto; box-shadow: none; }
 }
 @media (max-width: 720px) {
   .workspace {
@@ -873,12 +867,12 @@ button.file-changes-path:hover { color: var(--accent); text-decoration: underlin
   .send-options > select { font-size: 12px; max-width: 115px; }
   .approval-actions { flex-wrap: wrap; }
   .approval-actions button { min-height: 40px; }
-  .attachments { max-height: 18dvh; overflow-y: auto; overscroll-behavior: contain; }
 
   /* A dedicated phone view leaves the conversation and its draft mounted underneath. */
   .workspace.context-open .context-pane {
+    position: absolute;
     inset: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
-    width: auto; border-left: 0; box-shadow: none;
+    border-left: 0;
   }
   .context-pane-header { padding: 6px 12px; min-height: 58px; gap: 4px 8px; }
   .context-pane-crumb { font-size: 12px; }
@@ -899,22 +893,33 @@ button.file-changes-path:hover { color: var(--accent); text-decoration: underlin
   .context-pane-header:has(.text-button:not([hidden])) { flex-wrap: wrap; justify-content: flex-end; }
   .context-pane-header:has(.text-button:not([hidden])) .context-pane-crumb { flex-basis: 100%; padding-top: 5px; }
 }
-@media (max-width: 540px) {
-  .composer-options { flex-basis: 100%; }
-  .send-options { margin-left: auto; }
-  .composer-options #model { max-width: none; }
+@container chat (max-width: 560px) {
+  .welcome { padding: 24px 16px; overflow-wrap: anywhere; }
+  .welcome h2 { font-size: clamp(30px, 10cqi, 40px); }
+  .starter-grid { grid-template-columns: minmax(0, 1fr); }
+  .messages { padding-inline: 16px; }
+  .message-content { padding-left: 0; }
+  .notice, .compose-area { padding-inline: 12px; }
+  .composer-foot { display: none; }
+  .composer-toolbar, .approval-actions { flex-wrap: wrap; }
+  .composer-options { flex-basis: 100%; gap: 3px; }
+  .composer-options #model, .composer-options #thinking-level { flex: 1; max-width: none; padding-right: 18px; }
+  .send-options { margin-left: auto; gap: 4px; }
+  .send-options > select { min-width: 0; }
+  .activity, .activity.busy { height: auto; min-height: 34px; }
+  .send-button { padding-inline: 10px; gap: 6px; }
+  .stop-button { padding-inline: 6px; }
 }
-@media (max-width: 1000px) and (max-height: 480px) {
+@media (max-height: 480px) {
+  .composer-foot { display: none; }
   .compose-area.expanded .composer-input > textarea { height: 72px; }
   .approvals { max-height: min(45dvh, 240px); }
   .notice { max-height: 16dvh; overflow: auto; align-items: flex-start; }
   .welcome { padding-top: 24px; }
-}
-@media (max-width: 720px) and (hover: none) {
-  .sidebar .session-copy { padding-right: 64px; }
-}
-@media (max-width: 720px) and (max-height: 480px) {
   .sidebar { overflow: auto; }
   .sidebar .session-list { flex: 0 0 auto; overflow: visible; }
   .sidebar .sidebar-footer { margin-top: auto; }
+}
+@media (max-width: 720px) and (hover: none) {
+  .sidebar .session-copy { padding-right: 64px; }
 }

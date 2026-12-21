@@ -435,9 +435,14 @@ function syncWorkspaceInert() {
 }
 
 function sessionActions(open, { restoreFocus = false } = {}) {
-  actionsToggle.setAttribute("aria-expanded", String(open && compactHeader.matches));
-  if (restoreFocus && compactHeader.matches) actionsToggle.focus();
+  actionsToggle.setAttribute("aria-expanded", String(open));
+  if (restoreFocus) actionsToggle.focus();
 }
+
+// Pane resizing can switch the header to inline actions without a window resize.
+new ResizeObserver(() => {
+  if (!actionsToggle.getClientRects().length) sessionActions(false);
+}).observe(actionsToggle);
 
 function drawer(open) {
   open &&= phoneLayout.matches;
