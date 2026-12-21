@@ -143,6 +143,7 @@ const DEFAULT_ALLOWED_COMMANDS = [
   "set_auto_retry",
   "set_follow_up_mode",
   "set_model",
+  "set_context_window",
   "set_thinking_level",
   "set_session_name",
   "set_steering_mode",
@@ -185,7 +186,7 @@ const READ_COMMANDS = new Set([
 ]);
 
 const RESTORE_SETTINGS = Symbol("restore conversation settings");
-const RESTORE_COMMANDS = new Set(["get_state", "get_commands", "set_model", "set_thinking_level", "set_auto_compaction", "set_steering_mode", "set_follow_up_mode"]);
+const RESTORE_COMMANDS = new Set(["get_state", "get_commands", "set_model", "set_context_window", "set_thinking_level", "set_auto_compaction", "set_steering_mode", "set_follow_up_mode"]);
 const RESTORE_MODE_PROMPTS = new Set(["/auto on", "/auto off", "/auto review", "/fast on", "/fast off"]);
 
 function modeSelection(mode) {
@@ -228,6 +229,8 @@ function conversationSettings(state) {
     throw new HttpError(409, "settings_unavailable", "Pi did not report restorable conversation settings");
   }
   return { model: { provider: state.model.provider, id: state.model.id }, thinkingLevel: state.thinkingLevel,
+    contextTokens: state.contextLimits && Number.isSafeInteger(state.model.contextWindow)
+      && state.model.contextWindow !== state.contextLimits.defaultTokens ? state.model.contextWindow : null,
     autoCompactionEnabled: state.autoCompactionEnabled, steeringMode: state.steeringMode, followUpMode: state.followUpMode };
 }
 
@@ -1008,6 +1011,7 @@ class Session extends EventEmitter {
       ...(this.folder === undefined ? {} : { folder: this.folder }),
       conversationReplacing: this.conversationReplacing,
       compactAllowed: this.profile.allowedCommands.has("compact"),
+      contextWindowAllowed: this.profile.allowedCommands.has("set_context_window"),
       latestEventId: this.events.nextId - 1,
       settledEventId: this.settledEventId,
       autoMode: this.autoMode,
@@ -2316,6 +2320,8 @@ export function createRuntime(runtimeConfig, dependencies = {}) {
           }
           for (const command of [
             { type: "set_model", provider: settings.model.provider, modelId: settings.model.id },
+            ...(settings.contextTokens === null ? [] : [{ type: "set_context_window", provider: settings.model.provider,
+              modelId: settings.model.id, tokens: settings.contextTokens }]),
             { type: "set_thinking_level", level: settings.thinkingLevel },
             { type: "set_auto_compaction", enabled: settings.autoCompactionEnabled },
             { type: "set_steering_mode", mode: settings.steeringMode },

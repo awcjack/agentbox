@@ -726,6 +726,14 @@ Explicit supervisor fork/revert retains the source's current Auto choice in the
 new native conversation. Workflow children do not inherit saved Auto authorization.
 The browser never copies Auto state between sessions or persists it globally.
 
+For supported OpenAI models, `get_state` includes `contextLimits` (`minTokens`,
+`maxTokens`, `defaultTokens`, and nullable `usedTokens`); `model.contextWindow`
+is the effective budget. The `set_context_window` write command takes `provider`,
+`modelId`, and `tokens` (whole tokens or `null` for the default). The supervisor
+reports `contextWindowAllowed` for the profile. Like model selection, the write
+requires `sessions:write` and the current native session ID. Pi validates the
+model, range, usage and idle state before saving a per-session custom entry.
+
 `fastMode` is likewise `null` until the managed `pi-openai-fast` extension reports
 `{available, enabled}` through `agentbox-fast` status. The active-session toolbar’s OpenAI fast mode control (beside Auto, not global Settings)
 affects only the selected session; switching sessions reflects their own confirmed mode. It sends `/fast on|off` through native-session-bound prompt RPC and waits for refreshed

@@ -54,9 +54,13 @@
             patches = (old.patches or [ ]) ++ [
               ./patches/pi-startup-provider-refresh.patch
               ./patches/pi-rpc-model-refresh.patch
+              ./patches/pi-rpc-context-window.patch
               ./patches/pi-public-openai-catalogs.patch
               ./patches/pi-codex-compaction.patch
             ];
+            postPatch = (old.postPatch or "") + ''
+              cp ${./patches/pi-rpc-context-window.ts} packages/coding-agent/src/modes/rpc/pi-rpc-context-window.ts
+            '';
           });
       opencodePackageFor =
         system:

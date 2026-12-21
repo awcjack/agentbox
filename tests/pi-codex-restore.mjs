@@ -14,7 +14,7 @@ const { FileModelsStore } = await import(pathToFileURL(`${root}/dist/core/models
 const { builtinProviders } = await import(pathToFileURL(`${root}/node_modules/@earendil-works/pi-ai/dist/providers/all.js`));
 const extension = new URL("../extensions/pi-codex-accounts.ts", import.meta.url).pathname;
 const directory = await mkdtemp(join(tmpdir(), "pi-codex-restore-"));
-async function state(args, updateCatalog) {
+async function state(args, updateCatalog, windowCommand) {
   const child = spawn(process.execPath, [`${root}/dist/cli.js`, "--mode", "rpc", "--offline",
     "--no-extensions", "-e", extension, "--no-skills", "--no-prompt-templates",
     "--no-themes", "--no-context-files", "--no-tools", ...args], {
@@ -24,6 +24,7 @@ async function state(args, updateCatalog) {
   });
   let output = "", stderr = "", timer, initialState, initialModels, awaitingRefresh = false;
   const events = [];
+  let windowResponse;
   child.stderr.on("data", (chunk) => { stderr += chunk; });
   try {
     return await new Promise((resolve, reject) => {
@@ -37,11 +38,12 @@ async function state(args, updateCatalog) {
           let record;
           try { record = JSON.parse(line); } catch { events.push(line); continue; }
           if (record.type === "extension_error") events.push(record);
+          if (record.id === "window") windowResponse = record;
           if (record.id === "state") initialState = record;
           if (record.id === "models") initialModels = record;
           if (record.id === "refreshed") {
             resolve({ ...initialState, initialModels, refreshedModels: record, diagnostics: { stderr, events, args } });
-          } else if (initialState && initialModels && !awaitingRefresh) {
+          } else if (initialState && initialModels && (!windowCommand || windowResponse) && !awaitingRefresh) {
             if (updateCatalog) {
               awaitingRefresh = true;
               const update = updateCatalog;
@@ -49,12 +51,13 @@ async function state(args, updateCatalog) {
               Promise.resolve().then(update).then(() => {
                 child.stdin.write(JSON.stringify({ id: "refreshed", type: "get_available_models", refresh: true }) + "\n");
               }).catch(reject);
-            } else resolve({ ...initialState, initialModels, diagnostics: { stderr, events, args } });
+            } else resolve({ ...initialState, initialModels, windowResponse, diagnostics: { stderr, events, args } });
           }
         }
       });
       // Queue the web model-picker request before startup finishes; checking only
       // get_state misses a catalog that is temporarily missing an authenticated alias.
+      if (windowCommand) child.stdin.write(JSON.stringify({ id: "window", ...windowCommand }) + "\n");
       child.stdin.write(JSON.stringify({ id: "models", type: "get_available_models" }) + "\n"
         + JSON.stringify({ id: "state", type: "get_state" }) + "\n");
     });
@@ -74,6 +77,8 @@ const expect = (result, provider, id) => {
   assert.equal(result.success, true, JSON.stringify(result.diagnostics));
   assert.equal(result.data.model?.provider, provider, `real RPC state for ${id}: ${JSON.stringify(result.diagnostics)}`);
   assert.equal(result.data.model.id, id);
+  if (id === "gpt-6.3-astra") assert.equal(result.data.contextLimits.maxTokens, 872000);
+  if (id === "remote-codex-fixture") assert.equal(result.data.contextLimits, undefined);
   assert.equal(result.initialModels.success, true, JSON.stringify(result.diagnostics));
   for (const account of ["openai-codex", "codex-work"]) {
     assert.ok(result.initialModels.data.models.some((model) => model.provider === account && model.id === id),
@@ -153,12 +158,28 @@ try {
           usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2,
             cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } } } },
     ].map((entry) => JSON.stringify(entry)).join("\n") + "\n");
+    if (modelId === "gpt-6.1-sol") {
+      const setWindow = (tokens) => state(["--session", sessionPath], undefined,
+        { type: "set_context_window", provider: "codex-work", modelId, tokens });
+      const changed = await setWindow(612345);
+      assert.equal(changed.windowResponse.success, true, changed.windowResponse.error);
+      assert.equal(changed.data.model.contextWindow, 612345);
+      assert.equal(changed.data.contextLimits.defaultTokens, 500000);
+      assert.equal(changed.initialModels.data.models.find((m) => m.provider === "codex-work" && m.id === modelId).contextWindow, 500000);
+      const rejected = await setWindow(872001);
+      assert.equal(rejected.windowResponse.success, false);
+      assert.equal(rejected.data.model.contextWindow, 612345, "resume restores only the validated choice");
+      const reset = await setWindow(null);
+      assert.equal(reset.windowResponse.success, true);
+      assert.equal(reset.data.model.contextWindow, 500000);
+    }
     // Two independent restarts must both restore the alias rather than the default account.
     for (let restart = 0; restart < 2; restart++) {
       const result = await state(["--session", sessionPath]);
       expect(result, "codex-work", modelId);
       assert.equal(result.data.sessionId, "11111111-1111-4111-8111-111111111111");
       assert.equal(result.data.messageCount, 2);
+      if (modelId === "gpt-6.1-sol") assert.equal(result.data.model.contextWindow, 500000);
       assert.equal(result.data.thinkingLevel, "high");
     }
   }

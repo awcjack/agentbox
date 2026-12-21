@@ -79,7 +79,7 @@ test("Pi retains selections across fork, revert and idle reopen", { skip: !execu
   const commands = (await request(rpc, { type: "get_commands" })).data.commands;
   assert.ok(commands.some(command => command.name === "auto"), JSON.stringify(commands));
   for (const command of [
-    { type: "set_model", provider: "openai", modelId: "gpt-5" },
+    { type: "set_model", provider: "openai", modelId: "gpt-6.3-astra" },
     { type: "cycle_thinking_level" },
     { type: "set_auto_compaction", enabled: false },
     { type: "set_steering_mode", mode: "all" },
@@ -87,10 +87,26 @@ test("Pi retains selections across fork, revert and idle reopen", { skip: !execu
     { type: "prompt", message: "/auto on" },
     { type: "prompt", message: "/fast on" },
   ]) assert.equal((await request(rpc, command)).success, true);
-  const settings = (state) => ({ model: { provider: state.model.provider, id: state.model.id }, thinkingLevel: state.thinkingLevel,
+  const windowCommand = { type: "set_context_window", provider: "openai", modelId: "gpt-6.3-astra" };
+  const initial = (await request(rpc, { type: "get_state" })).data;
+  assert.equal(initial.contextLimits.maxTokens, 1050000);
+  assert.equal(initial.model.contextWindow, initial.contextLimits.defaultTokens);
+  for (const tokens of [0, 450000.5, "450000", 1050001]) {
+    assert.equal((await request(rpc, { ...windowCommand, tokens })).success, false);
+  }
+  assert.equal((await request(rpc, { ...windowCommand, provider: "codex-work", tokens: 400000 })).success, false);
+  for (const tokens of [400000, null, 456789]) {
+    assert.equal((await request(rpc, { ...windowCommand, tokens })).success, true);
+    const state = (await request(rpc, { type: "get_state" })).data;
+    assert.deepEqual(state.model, { ...initial.model, contextWindow: tokens ?? initial.contextLimits.defaultTokens });
+    assert.equal(state.sessionId, initial.sessionId);
+    assert.equal(state.messageCount, initial.messageCount);
+    assert.equal(state.contextLimits.defaultTokens, initial.contextLimits.defaultTokens);
+  }
+  const settings = (state) => ({ model: { provider: state.model.provider, id: state.model.id, context: state.model.contextWindow }, thinkingLevel: state.thinkingLevel,
     autoCompactionEnabled: state.autoCompactionEnabled, steeringMode: state.steeringMode, followUpMode: state.followUpMode });
   const expected = settings((await request(rpc, { type: "get_state" })).data);
-  assert.equal(expected.model.id, "gpt-5");
+  assert.equal(expected.model.id, "gpt-6.3-astra");
   assert.notEqual(expected.thinkingLevel, "off");
   const source = runtime.sessions.get(session.id), stop = source.stop;
   assert.deepEqual(source.autoMode, { available: true, enabled: true }, source.stderr.text());

@@ -93,8 +93,9 @@ try {
   ] });
   const payloads = [];
   const results = new Map();
-  async function run(provider, context, method = "streamSimple", extra = {}) {
-    const model = models.getModel(provider, modelId);
+  async function run(provider, context, method = "streamSimple", extra = {}, windowTokens) {
+    const base = models.getModel(provider, modelId);
+    const model = windowTokens ? { ...base, contextWindow: windowTokens } : base;
     const before = structuredClone(context);
     const stream = models[method](model, context, {
       transport: "sse", sessionId: "shared-session", ...extra,
@@ -120,6 +121,9 @@ try {
   for (const provider of [native.id, "codex-work"]) {
     const fast = await run(provider, history(provider), "stream", { serviceTier: "priority" });
     assert.equal(fast.service_tier, "priority");
+    const expanded = await run(provider, history(provider), "stream", { serviceTier: "priority" }, 456789);
+    assert.equal(expanded.prompt_cache_key, fast.prompt_cache_key);
+    assert.deepEqual(expanded.input, fast.input, "context budget doesn't change the prompt prefix");
   }
   requests.length = 0;
   const personal = await run(native.id, history(native.id));

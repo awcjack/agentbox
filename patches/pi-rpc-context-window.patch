@@ -1,0 +1,97 @@
+diff --git a/packages/coding-agent/src/modes/rpc/rpc-mode.ts b/packages/coding-agent/src/modes/rpc/rpc-mode.ts
+index d8191a6..b4a0321 100644
+--- a/packages/coding-agent/src/modes/rpc/rpc-mode.ts
++++ b/packages/coding-agent/src/modes/rpc/rpc-mode.ts
+@@ -30,6 +30,7 @@ import { writeDiagnosticsToStderr } from "../diagnostics-stderr.ts";
+ import { type Theme, theme } from "../interactive/theme/theme.ts";
+ import { toJsonEvent } from "../json-event.ts";
+ import { attachJsonlLineReader, serializeJsonLine } from "./jsonl.ts";
++import { contextLimits, restoreContextWindow, setContextWindow } from "./pi-rpc-context-window.ts";
+ import type {
+ 	RpcCommand,
+ 	RpcExtensionUIRequest,
+@@ -359,6 +360,7 @@ export async function runRpcMode(runtimeHost: AgentSessionRuntime): Promise<neve
+ 				},
+ 				reload: async () => {
+ 					await session.reload();
++					restoreContextWindow(session);
+ 				},
+ 			},
+ 			shutdownHandler: () => {
+@@ -371,6 +373,7 @@ export async function runRpcMode(runtimeHost: AgentSessionRuntime): Promise<neve
+ 				output({ type: "extension_error", extensionPath: err.extensionPath, event: err.event, error: err.error });
+ 			},
+ 		});
++		restoreContextWindow(session);
+ 	};
+ 
+ 	const registerSignalHandlers = (): void => {
+@@ -466,6 +469,7 @@ export async function runRpcMode(runtimeHost: AgentSessionRuntime): Promise<neve
+ 			case "get_state": {
+ 				const state: RpcSessionState = {
+ 					model: session.model,
++					contextLimits: contextLimits(session),
+ 					thinkingLevel: session.thinkingLevel,
+ 					isStreaming: session.isStreaming,
+ 					isCompacting: session.isCompacting,
+@@ -485,6 +489,12 @@ export async function runRpcMode(runtimeHost: AgentSessionRuntime): Promise<neve
+ 			// Model
+ 			// =================================================================
+ 
++			case "set_context_window": {
++				const entry = setContextWindow(session, command);
++				if (entry) output(toJsonEvent({ type: "entry_appended", entry }));
++				return success(id, "set_context_window");
++			}
++
+ 			case "set_model": {
+ 				const models = session.modelRuntime.getAvailableSnapshot();
+ 				const model = models.find((m) => m.provider === command.provider && m.id === command.modelId);
+@@ -492,7 +502,8 @@ export async function runRpcMode(runtimeHost: AgentSessionRuntime): Promise<neve
+ 					return error(id, "set_model", `Model not found: ${command.provider}/${command.modelId}`);
+ 				}
+ 				await session.setModel(model);
+-				return success(id, "set_model", model);
++				restoreContextWindow(session);
++				return success(id, "set_model", session.model);
+ 			}
+ 
+ 			case "cycle_model": {
+@@ -500,7 +511,8 @@ export async function runRpcMode(runtimeHost: AgentSessionRuntime): Promise<neve
+ 				if (!result) {
+ 					return success(id, "cycle_model", null);
+ 				}
+-				return success(id, "cycle_model", result);
++				restoreContextWindow(session);
++				return success(id, "cycle_model", { ...result, model: session.model });
+ 			}
+ 
+ 			case "get_available_models": {
+diff --git a/packages/coding-agent/src/modes/rpc/rpc-types.ts b/packages/coding-agent/src/modes/rpc/rpc-types.ts
+index d2ac5a2..a677ff0 100644
+--- a/packages/coding-agent/src/modes/rpc/rpc-types.ts
++++ b/packages/coding-agent/src/modes/rpc/rpc-types.ts
+@@ -31,6 +31,7 @@ export type RpcCommand =
+ 
+ 	// Model
+ 	| { id?: string; type: "set_model"; provider: string; modelId: string }
++	| { id?: string; type: "set_context_window"; provider: string; modelId: string; tokens: number | null }
+ 	| { id?: string; type: "cycle_model" }
+ 	| { id?: string; type: "get_available_models"; refresh?: boolean }
+ 
+@@ -95,6 +96,7 @@ export interface RpcSlashCommand {
+ 
+ export interface RpcSessionState {
+ 	model?: Model<any>;
++	contextLimits?: { defaultTokens: number; minTokens: number; maxTokens: number; usedTokens: number | null };
+ 	thinkingLevel: ThinkingLevel;
+ 	isStreaming: boolean;
+ 	isCompacting: boolean;
+@@ -136,6 +138,7 @@ export type RpcResponse =
+ 
+ 	// State
+ 	| { id?: string; type: "response"; command: "get_state"; success: true; data: RpcSessionState }
++	| { id?: string; type: "response"; command: "set_context_window"; success: true }
+ 
+ 	// Model
+ 	| {

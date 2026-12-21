@@ -928,6 +928,11 @@ async function conversationFixture(t, overrides = {}, options = {}) {
     child.stdin.on("data", (chunk) => {
       for (const line of chunk.toString().trim().split("\n")) {
         const command = JSON.parse(line);
+        if (command.type === "set_context_window") {
+          child.state.model.contextWindow = command.tokens;
+          setImmediate(() => child.output({ type: "response", id: command.id, command: command.type, success: true }));
+          continue;
+        }
         if (["set_model", "set_thinking_level", "set_auto_compaction", "set_steering_mode", "set_follow_up_mode"].includes(command.type)) {
           const values = { set_model: ["model", { provider: command.provider, id: command.modelId }], set_thinking_level: ["thinkingLevel", command.level],
             set_auto_compaction: ["autoCompactionEnabled", command.enabled], set_steering_mode: ["steeringMode", command.mode], set_follow_up_mode: ["followUpMode", command.mode] };
@@ -1003,6 +1008,7 @@ test("thinking levels use model-reported values and changing them requires write
     { sha256: createHash("sha256").update(writer).digest("hex"), scopes: ["sessions:write"] },
   ] } });
   assert.ok(normalizeConfig(cfg).profiles.get("default").allowedCommands.has("set_thinking_level"));
+  assert.ok(normalizeConfig(cfg).profiles.get("default").allowedCommands.has("set_context_window"));
   const f = await fixture(t, cfg);
   const id = await createSession(f.baseUrl), child = f.children[0];
   const meta = (await request(f.baseUrl, `/v1/sessions/${id}`)).body.session;
@@ -1021,6 +1027,9 @@ test("thinking levels use model-reported values and changing them requires write
   const rpc = (body, token = TOKEN, native = meta.nativeSessionId) => request(f.baseUrl, `/v1/sessions/${id}/rpc`, { method: "POST", token, headers: { "X-Pi-Session-Id": native }, body });
   assert.deepEqual((await rpc({ type: "get_available_thinking_levels" }, reader)).body.data.levels, levels);
   assert.equal((await rpc({ type: "get_available_thinking_levels" }, writer)).response.status, 403);
+  const windowCommand = { type: "set_context_window", provider: "codex-work", modelId: "gpt-6.3-astra", tokens: 456789 };
+  assert.equal((await rpc(windowCommand, reader)).response.status, 403);
+  assert.equal((await rpc(windowCommand, writer, RESUME_ID)).response.status, 409);
   assert.equal((await rpc({ type: "set_thinking_level", level: "max" }, reader)).response.status, 403);
   assert.equal((await rpc({ type: "set_thinking_level", level: "max" }, TOKEN, RESUME_ID)).response.status, 409);
   assert.equal(received.length, 1, "rejected mutations never reach Pi");
@@ -1088,8 +1097,9 @@ test("revert does not replay a mode as a model prompt when the child lacks the e
 });
 
 test("conversation restores current settings rather than prefix defaults, without exposing internal setters", async (t) => {
-  const f = await conversationFixture(t);
-  Object.assign(f.source.state, { model: { provider: "other", id: "current" }, thinkingLevel: "high", autoCompactionEnabled: false, steeringMode: "all", followUpMode: "all" });
+  const f = await conversationFixture(t, {}, { onSpawn(child) { child.state.contextLimits = { defaultTokens: 272000 }; } });
+  Object.assign(f.source.state, { model: { provider: "other", id: "current", contextWindow: 456789 }, thinkingLevel: "high", autoCompactionEnabled: false, steeringMode: "all", followUpMode: "all" });
+  f.source.state.contextLimits = { defaultTokens: 272000 };
   const source = f.runtime.sessions.get(f.id), stop = source.stop;
   source.stop = function () {
     assert.deepEqual(f.children[1].state, f.source.state);
@@ -1097,7 +1107,7 @@ test("conversation restores current settings rather than prefix defaults, withou
   };
   assert.equal((await f.act({ action: "revert", entryId: "u1" })).response.status, 200);
   assert.deepEqual(f.children[1].state, f.source.state);
-  for (const type of ["set_thinking_level", "fork"]) {
+  for (const type of ["set_thinking_level", "set_context_window", "fork"]) {
     assert.equal((await request(f.baseUrl, `/v1/sessions/${f.id}/rpc`, { method: "POST", body: { type, level: "high" } })).response.status, 403);
   }
 });
