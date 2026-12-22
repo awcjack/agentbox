@@ -62,6 +62,32 @@
  	const margin = Math.max(CONTEXT_SAFETY_TOKENS, Math.ceil(input * CONTEXT_SAFETY_RATIO));
  	let room = model.contextWindow - input - margin;
  	if (room < MIN_OUTPUT_WITH_RATIO_MARGIN) {
+--- a/packages/coding-agent/schemas/settings.schema.json
++++ b/packages/coding-agent/schemas/settings.schema.json
+@@ -113,6 +113,17 @@
+     "compaction": {
+       "type": "object",
+       "properties": {
++        "thinkingLevel": {
++          "anyOf": [
++            {
++              "$ref": "#/$defs/ModelThinkingLevel"
++            },
++            {
++              "type": "string",
++              "const": "inherit"
++            }
++          ]
++        },
+         "enabled": {
+           "type": "boolean",
+           "default": true
+--- a/packages/coding-agent/src/core/settings-schema.ts
++++ b/packages/coding-agent/src/core/settings-schema.ts
+@@ -18,2 +18,3 @@
+ const CompactionSettingsSchema = Type.Object({
++	thinkingLevel: Type.Optional(Type.Union([ModelThinkingLevelSchema, Type.Literal("inherit")])),
+ 	enabled: Type.Optional(Type.Boolean({ default: SETTINGS_DEFAULTS.compaction.enabled })),
 --- a/packages/coding-agent/src/core/agent-session.ts
 +++ b/packages/coding-agent/src/core/agent-session.ts
 @@ -34,3 +34,3 @@
@@ -131,7 +157,30 @@
 +			}
 +		}
  	}
-@@ -3352,6 +3400,14 @@
+@@ -2972,5 +3020,15 @@
+ 		// Resolve the request only when Pi summarizes itself: routing may call models or fail.
+ 		const request = await this._getSummarizationRequestAuth(model, signal);
++		// Only adjust this compaction request, not the session or other summaries.
++		const codexAstra =
++			request.model.api === "openai-codex-responses" &&
++			(request.model.provider === "openai-codex" || request.model.provider === "codex-work") &&
++			request.model.id === "gpt-6.3-astra";
++		const level = this.settingsManager.getSettings().compaction?.thinkingLevel ?? (codexAstra ? "low" : "inherit");
++		const thinkingLevel =
++			level !== "inherit" && getSupportedThinkingLevels(request.model).includes(level)
++				? level
++				: request.thinkingLevel;
+ 		return compact(
+ 			preparation,
+ 			request.model,
+@@ -2979,5 +3037,5 @@
+ 			customInstructions,
+ 			signal,
+-			request.thinkingLevel,
++			thinkingLevel,
+ 			this.agent.streamFunction,
+ 			request.env,
+@@ -3352,6 +3410,14 @@
  			const pathEntries = this.sessionManager.getBranch();
  			const preparation = prepareCompaction(pathEntries, settings);
  			if (!preparation) {
@@ -146,7 +195,7 @@
  				return false;
  			}
  
-@@ -3419,4 +3475,5 @@
+@@ -3419,4 +3485,5 @@
  			this.sessionManager.appendCompaction(summary, firstKeptEntryId, tokensBefore, details, fromExtension, usage);
 +			if (!fromExtension) this._fitCodexToolBatch(model, settings.reserveTokens);
  			const newEntries = this.sessionManager.getEntries();

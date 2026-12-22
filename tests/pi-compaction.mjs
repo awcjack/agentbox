@@ -12,6 +12,8 @@ const { estimateContextTokens } = await load(`${ai}/utils/estimate.js`);
 const { convertToLlm } = await load("dist/core/messages.js");
 const { buildSessionProjection, SessionManager } = await load("dist/core/session-manager.js");
 const { AgentSession } = await load("dist/core/agent-session.js");
+const { SettingsManager } = await load("dist/core/settings-manager.js");
+const { createFileOps } = await load("dist/core/compaction/utils.js");
 const provider = openaiCodexProvider();
 const model = provider.getModels().find(({ id }) => id === "gpt-6.3-astra");
 assert.equal(model.contextWindow, 272000);
@@ -39,16 +41,18 @@ assert.equal(estimate.lastUsageIndex, null, "the retained assistant cannot suppl
 assert.ok(estimate.tokens > model.contextWindow);
 const fake = `fake.${Buffer.from(JSON.stringify({ "https://api.openai.com/auth": { chatgpt_account_id: "fixture" } })).toString("base64url")}.test`;
 globalThis.fetch = () => { throw new Error("unexpected network access"); };
-async function budget(input, maxTokens) {
-  let limit;
+async function budget(input, maxTokens, reasoning = "high") {
+  let limit, effort;
   const result = await provider.streamSimple(model, input, {
-    apiKey: fake, transport: "sse", reasoning: "high", maxTokens,
+    apiKey: fake, transport: "sse", reasoning, maxTokens,
     onPayload(body) {
+      effort = body.reasoning?.effort;
       limit = body.max_output_tokens;
       throw new Error("offline payload captured");
     },
   }).result();
   assert.match(result.errorMessage, /offline payload captured/);
+  assert.equal(effort, reasoning, "Codex request carries the selected reasoning effort");
   return limit;
 }
 const limit = await budget(context);
@@ -120,6 +124,42 @@ await checkBatch(4, 51200, true);
 // The session estimates 253400 tokens (below threshold), but the provider
 // estimates 268032 and would send max_output_tokens: 16 without compaction.
 await checkBatch(8, 51200, true, 151000);
+
+// Exercise Pi's shared manual/automatic path, including both halves of a split turn.
+async function checkCompaction(selected, reason, configured, expected) {
+  const levels = [];
+  const session = Object.create(AgentSession.prototype);
+  session.settingsManager = SettingsManager.inMemory({ compaction: { thinkingLevel: configured } });
+  session._modelRuntime = { getAuth: async () => undefined };
+  session.agent = {
+    state: { model: selected, thinkingLevel: "high" },
+    async streamFunction(requestModel, context, options) {
+      assert.equal(requestModel, selected);
+      if (selected === model) await budget(context, undefined, options.reasoning);
+      assert.equal(session.thinkingLevel, "high");
+      levels.push(options.reasoning);
+      return { result: async () => ({ ...assistant, usage: { input: 10, output: 1, totalTokens: 11,
+        cacheRead: 0, cacheWrite: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } } }) };
+    },
+  };
+  const split = reason === "threshold";
+  await session._runDefaultCompaction({
+    firstKeptEntryId: "4", tokensBefore: 255960, fileOps: createFileOps(),
+    messagesToSummarize: [entries[3].message], isSplitTurn: split, turnPrefixMessages: split ? [assistant] : [],
+  }, selected, undefined, new AbortController().signal, reason);
+  assert.deepEqual(levels, split ? [expected, expected] : [expected], `${selected.provider}/${selected.id} ${reason} ${configured}`);
+  assert.equal(session.thinkingLevel, "high");
+  assert.equal((await session._getSummarizationRequestAuth(selected)).thinkingLevel, "high", "other summaries inherit");
+}
+await checkCompaction(model, "manual", undefined, "low");
+await checkCompaction({ ...model, provider: "codex-work" }, "threshold", undefined, "low");
+await checkCompaction(model, "overflow", undefined, "low");
+await checkCompaction(model, "manual", "medium", "medium");
+await checkCompaction(model, "manual", "inherit", "high");
+await checkCompaction(model, "manual", "off", "high"); // Not supported by Astra.
+await checkCompaction({ ...model, id: "gpt-6.2-astra" }, "manual", undefined, "high");
+await checkCompaction({ ...model, provider: "proxy" }, "manual", undefined, "high");
+await checkCompaction({ ...model, provider: "openai", api: "openai-responses" }, "manual", undefined, "high");
 
 // Exercise the actual omission and recovery path with no older turn to summarize.
 for (const failure of [

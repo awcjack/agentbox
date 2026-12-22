@@ -552,6 +552,15 @@ continuing. If automatic compaction still leaves less than 8,192 output tokens
 large text results. The full results stay in session history. Small batches
 that fit are unchanged.
 
+For GPT-6.3 Astra on `openai-codex` and `codex-work`, Pi uses `low` thinking for
+`/compact` and automatic compaction, including both summaries of a split turn.
+This leaves normal replies and branch summaries at the session's thinking level.
+Other models inherit the session level by default. To override compaction across
+models, set `settings.piConfig.settings.compaction.thinkingLevel = "medium";`
+in the Agentbox module, or use `"inherit"` to restore Pi's original behavior.
+Unsupported levels fall back to the session level. This requires the rebuilt Pi
+package, not just a web UI refresh.
+
 OpenAI [Fast mode](https://developers.openai.com/api/docs/guides/fast-mode) is a
 paid service tier, not a lower thinking level or a different model. You can toggle
 it while streaming; the next provider request uses the new choice without
