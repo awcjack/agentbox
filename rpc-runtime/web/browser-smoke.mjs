@@ -495,6 +495,16 @@ async function responsiveSmoke() {
     await checkSplit();
     await close.click();
     assert.equal(await toggle.isVisible(), false, "inline actions return when the preview closes");
+    // Change only the height. Browser letterboxing is outside the page viewport.
+    for (const height of [600, 681, 600]) {
+      await page.setViewportSize({ width: 1400, height });
+      const gaps = await page.evaluate(() => {
+        const bottom = document.documentElement.clientHeight;
+        return ["#workspace", "#sidebar", ".main", ".compose-area"].map(selector =>
+          [selector, bottom - document.querySelector(selector).getBoundingClientRect().bottom]);
+      });
+      for (const [selector, gap] of gaps) assert.ok(Math.abs(gap) <= 1, `${selector} bottom gap at ${height}px: ${gap}px`);
+    }
     assert.equal(await prompt.inputValue(), "Draft survives responsive views");
     assert.deepEqual(errors, []); assert.deepEqual(serverErrors, []);
     console.log("Responsive browser smoke passed: 320px and 390px phones, 667px landscape, 768px tablet, 1024px/1440px/1536px desktop splits");

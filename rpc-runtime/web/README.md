@@ -572,6 +572,16 @@ remember-me restore across reload, and logout clearing stored credentials. It fa
 on JS/CSP errors and saves `pi-workspace-desktop.png` and
 `pi-workspace-mobile.png`, plus a failure screenshot when applicable.
 
+### Gray strip below the workspace in LibreWolf
+
+If the sidebar and composer both end above a gray strip, resize the window
+vertically. If the strip changes size but the page height changes only in steps,
+the browser may be letterboxing the page. Pi fills the viewport the browser
+provides; the 95% UI scale applies to the contents, not the viewport. Resize
+until the strip disappears to keep the privacy protection. To check the setting,
+look for `privacy.resistFingerprinting.letterboxing` in `about:config`. Turning
+it off exposes more precise window dimensions to sites.
+
 ## Limits
 
 - Requires native ES modules, fetch/ReadableStream, AbortController, and HTML
