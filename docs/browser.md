@@ -222,8 +222,18 @@ Chromium opener IDs are included. An unknown target is not evidence of ownership
   restore is provided. In-memory cookies may exist during the browser lifetime;
   that is not persistent login support.
 - Screenshots are JPEG image blocks delivered inline (at most 600 KiB before
-  base64 encoding), with versioned artifact metadata. Temporary screenshot files
-  are removed after reading; artifact IDs are not downloadable URLs.
+  base64 encoding), with versioned artifact metadata. By default the capture file
+  is removed after reading; artifact IDs are not downloadable URLs.
+- When the user requests a file (for example, to attach a screenshot to a PR),
+  call `{"action":"screenshot","save":true}` on the desired page. The tool also
+  returns `savedPath` to a copy of the exact inline JPEG. Inspect it for private
+  data before sharing. Pass that path as a quoted argument to a separate command
+  such as `gh pr edit 123 --attach "$savedPath"` only when authorized. The browser
+  does not upload anything. Delete the copy after use, not the user's own files.
+  Each identity has a private temporary directory outside the browser registry,
+  with up to 50 copies (mode 0600). Closing that identity or normal Pi session
+  shutdown cleans it up. Only explicit agent screenshots accept `save`; automatic
+  frames and human previews never save copies. No destination path is accepted.
 - Structured operations are serialized across the delegated family by a kernel
   lock, released even if a Pi process is killed. A private operation journal
   survives a killed CLI: the separate daemon may still be executing. The family
@@ -402,7 +412,9 @@ delegated agents without a live preview bridge.
 
 Screenshots additionally return `result.details.artifact` with `version: 1`,
 `id`, `kind: "screenshot"`, `mimeType: "image/jpeg"`, `bytes`, and
-`delivery: "inline"`. Consumers must version-check these metadata objects rather
+`delivery: "inline"`. With `save: true`, `artifact.savedPath` and the model-visible
+text also contain the temporary local path, not an RPC download link.
+Consumers must version-check these metadata objects rather
 than treating arbitrary extension details as a stable browser control API.
 Agent screenshots also carry `details.frame` with `frameId`, `width`, `height`,
 `coordinateSpace: "viewport-css-pixels"`, and `expiresInMs: 60000`; these fields
