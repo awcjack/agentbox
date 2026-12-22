@@ -292,8 +292,10 @@ identity does not keep an unselected identity alive. Set
 browser idle expiry. In Pi RPC, **Settings → Browser idle timeout** can save a
 server-wide custom duration or disable expiry for newly started Pi RPC processes.
 Choose **Use managed default** to return to the Nix setting. Running processes and
-standalone Pi are unaffected. Explicit close and session shutdown still clean up
-browsers. In Pi RPC, `settings.piRpcApi.limits.idleTimeoutMs` separately controls when a
+standalone Pi are unaffected. **End & archive** starts closing the session's
+managed tabs and named browsers as soon as the supervisor ends Pi's input,
+even with browser idle expiry disabled. Closing the preview alone does not.
+In Pi RPC, `settings.piRpcApi.limits.idleTimeoutMs` separately controls when a
 **disconnected Pi session** is stopped, which also closes its browsers. Session
 replacement or process restart does not preserve logins either. With idle
 cleanup disabled, a daemon left behind by a failed shutdown has no idle timer
