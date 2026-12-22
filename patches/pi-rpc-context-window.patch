@@ -1,3 +1,41 @@
+--- a/packages/coding-agent/src/core/session-manager.ts
++++ b/packages/coding-agent/src/core/session-manager.ts
+@@ -32,2 +32,3 @@
+ import { APP_NAME, getAgentDir as getDefaultAgentDir, getSessionsDir } from "../config.ts";
++import { isContextWindowEntry } from "../modes/rpc/pi-rpc-context-window.ts";
+ import { normalizePath, pathsEqual, resolvePath } from "../utils/paths.ts";
+@@ -1204 +1205,2 @@
+-			if (!this._hasConversation()) return;
++			// An explicit RPC window choice is resumable even before the first user turn.
++			if (!this._hasConversation() && !isContextWindowEntry(entry, this.sessionId)) return;
+--- a/packages/coding-agent/src/core/sdk.ts
++++ b/packages/coding-agent/src/core/sdk.ts
+@@ -5,2 +5,3 @@
+ import { getAgentDir } from "../config.ts";
++import { isContextWindowEntry } from "../modes/rpc/pi-rpc-context-window.ts";
+ import { resolvePath } from "../utils/paths.ts";
+@@ -211,2 +212,5 @@
+-	const hasExistingSession = existingSession.messages.length > 0;
+-	const hasThinkingEntry = sessionManager.getBranch().some((entry) => entry.type === "thinking_level_change");
++	const branch = sessionManager.getBranch();
++	// Do not append fresh defaults over the model that owns a saved window.
++	const hasExistingSession = existingSession.messages.length > 0 ||
++		branch.some((entry) => isContextWindowEntry(entry, sessionManager.getSessionId()));
++	const hasThinkingEntry = branch.some((entry) => entry.type === "thinking_level_change");
+@@ -219 +223 @@
+-	const sessionModel = getBranchSelection(sessionManager.getBranch(), (provider, modelId) =>
++	const sessionModel = getBranchSelection(branch, (provider, modelId) =>
+--- a/packages/coding-agent/src/core/agent-session.ts
++++ b/packages/coding-agent/src/core/agent-session.ts
+@@ -119,2 +119,3 @@
+ import { type BashExecutionMessage, type CustomMessage, convertToLlm } from "./messages.ts";
++import { restoreContextWindow } from "../modes/rpc/pi-rpc-context-window.ts";
+ import { ModelRegistry } from "./model-registry.ts";
+@@ -3600 +3601,3 @@
+-		this.agent.state.model = refreshedModel;
++		this.agent.state.model = refreshedModel;
++		// Late provider registration replaces the session-local model with a catalog object.
++		if (this._extensionMode === "rpc") restoreContextWindow(this);
 diff --git a/packages/coding-agent/src/modes/rpc/rpc-mode.ts b/packages/coding-agent/src/modes/rpc/rpc-mode.ts
 index d8191a6..b4a0321 100644
 --- a/packages/coding-agent/src/modes/rpc/rpc-mode.ts

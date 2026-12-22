@@ -1,7 +1,14 @@
 import type { AgentSession } from "../../core/agent-session.ts";
+import type { CustomEntry, SessionEntry } from "../../core/session-manager.ts";
 import type { RpcCommand } from "./rpc-types.ts";
 
 const entryType = "agentbox-context-window";
+
+export function isContextWindowEntry(entry: SessionEntry, sessionId: string): entry is CustomEntry<Record<string, unknown>> {
+	return entry.type === "custom" && entry.customType === entryType
+		&& (entry.data as Record<string, unknown> | undefined)?.sessionId === sessionId;
+}
+
 // Only opt in known long-context models, not every model on a provider.
 // https://github.com/openai/codex/blob/main/codex-rs/models-manager/models.json
 // https://developers.openai.com/api/docs/models
@@ -40,11 +47,8 @@ export function restoreContextWindow(session: AgentSession) {
 	const model = session.model;
 	const range = limits(session);
 	if (!model || !range) return;
-	const entry = session.sessionManager.getEntries().findLast((item) => {
-		if (item.type !== "custom" || item.customType !== entryType) return false;
-		const data = item.data as Record<string, unknown> | undefined;
-		return data?.sessionId === session.sessionId && data.provider === model.provider && data.modelId === model.id;
-	});
+	const entry = session.sessionManager.getEntries().findLast((item) => isContextWindowEntry(item, session.sessionId)
+		&& item.data?.provider === model.provider && item.data.modelId === model.id);
 	if (entry?.type !== "custom") return;
 	const tokens = (entry.data as Record<string, unknown>).tokens;
 	if (valid(tokens, range)) session.agent.state.model = { ...model, contextWindow: tokens };

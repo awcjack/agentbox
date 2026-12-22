@@ -733,6 +733,10 @@ is the effective budget. The `set_context_window` write command takes `provider`
 reports `contextWindowAllowed` for the profile. Like model selection, the write
 requires `sessions:write` and the current native session ID. Pi validates the
 model, range, usage and idle state before saving a per-session custom entry.
+In persistent profiles, changing the window makes the session resumable even
+before the first prompt. Pi reapplies the choice for that provider and model on
+resume and after provider registration. Resetting to Default follows the model
+catalog again. Other sessions keep their own settings.
 
 `fastMode` is likewise `null` until the managed `pi-openai-fast` extension reports
 `{available, enabled}` through `agentbox-fast` status. The active-session toolbar’s OpenAI fast mode control (beside Auto, not global Settings)
