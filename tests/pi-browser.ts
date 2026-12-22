@@ -7,7 +7,7 @@ import { join } from "node:path"
 import { tmpdir } from "node:os"
 import { spawn } from "node:child_process"
 import { once } from "node:events"
-import { Duplex } from "node:stream"
+import { Duplex, PassThrough } from "node:stream"
 import { setTimeout as delay } from "node:timers/promises"
 import { BROWSER_OPERATION_TIMEOUT_MS, BROWSER_REQUEST_TIMEOUT_MS, createBrowserClient } from "../extensions/browser-channel.mjs"
 import { BrowserIdentities, BrowserSession, browserArgs, humanBrowserCommands, parseBrowserConfig, createPiBrowserExtension, runBrowser, withBrowserLock } from "../extensions/pi-browser.ts"
@@ -139,13 +139,14 @@ function harness(fake = fakeBrowser(), readConfig: () => Promise<unknown> = asyn
   const handlers = new Map<string, Function>()
   const events = new Map<string, Function>()
   let tool: any
-  createPiBrowserExtension({ runner: fake.runner, lock: testLock, readConfig, bridgeStream, fetcher, env: { PI_BROWSER_EXECUTABLE: executable, PI_BROWSER_CHROMIUM: chromium, ...env } })({
+  const rpcInput = new PassThrough()
+  createPiBrowserExtension({ runner: fake.runner, lock: testLock, readConfig, rpcInput, bridgeStream, fetcher, env: { PI_BROWSER_EXECUTABLE: executable, PI_BROWSER_CHROMIUM: chromium, ...env } })({
     on(name: string, handler: Function) { handlers.set(name, handler) },
     events: { on(name: string, handler: Function) { events.set(name, handler) }, emit(name: string, event: any) { events.get(name)?.(event) } },
     registerTool(value: any) { tool = value },
   } as any)
   return {
-    fake, tool,
+    fake, tool, rpcInput,
     start: (id: string | (() => string) = "native-one") => handlers.get("session_start")!({}, { sessionManager: { getSessionId: typeof id === "function" ? id : () => id } }),
     stop: () => handlers.get("session_shutdown")!(),
     root: () => { let result: any; events.get("agentbox:browser-delegation")!({ reply: (env: any) => { result = env } }); return result },
@@ -1579,6 +1580,32 @@ test("duplex channel disconnect cancels input, removes the lease, and disables l
   await h.execute({ action: "snapshot" })
 })
 
+test("End & archive closes shared tabs and named browsers on RPC EOF before session_shutdown", async t => {
+  const [clientStream, extensionStream] = duplexPair()
+  const client = createBrowserClient(clientStream)
+  const h = harness(fakeBrowser(), async () => ({ browser: config({ delegation: "tabs", idleTimeoutMs: 0 }) }), { PI_BROWSER_RPC_FD: "3" }, extensionStream)
+  t.after(async () => { client.close(); await h.stop() })
+  await h.start(nativeOne)
+  await h.execute({ action: "snapshot" })
+  await h.execute({ action: "open", identity: "work", url: "https://example.test/" })
+  const root = h.root().PI_BROWSER_ROOT
+  const disconnected = once(extensionStream, "close")
+  client.close()
+  await disconnected
+  assert.equal(h.fake.live.size, 3, "bridge loss alone preserves the owner, attachment and isolated browser")
+  assert.equal(h.fake.targets.size, 1)
+
+  // Model a preceding Pi shutdown handler consuming the entire grace period.
+  h.rpcInput.resume()
+  h.rpcInput.end()
+  for (let n = 0; n < 200 && h.fake.live.size; n++) await delay(5)
+  assert.equal(h.fake.live.size, 0)
+  assert.equal(h.fake.targets.size, 0)
+  await h.stop()
+  await assert.rejects(fs.stat(root), { code: "ENOENT" })
+  assert.equal(h.fake.calls.filter(c => c.command[0] === "close").length, 3)
+})
+
 test("private duplex channel sanitizes native errors and shutdown revokes the client", async t => {
   const [clientStream, extensionStream] = duplexPair()
   const client = createBrowserClient(clientStream)
@@ -1602,6 +1629,7 @@ for (const workflow of [false, true]) test(`${workflow ? "workflow child" : "unm
   t.after(async () => { client.close(); await h.stop() })
   await h.start(nativeOne)
   assert.equal(extensionStream.listenerCount("data"), 0, "injected stream alone must not grant bridge authority")
+  assert.equal(h.rpcInput.listenerCount("end"), 0, "only the supervisor's RPC stdin signals session end")
   const status = await h.execute({ action: "status" })
   assert.equal(status.details.browser.capabilities.liveView, false)
   if (workflow) assert.equal(h.root().PI_BROWSER_ROOT, parent.root)

@@ -1079,14 +1079,19 @@ export class BrowserIdentities {
   }
 }
 
-export function createPiBrowserExtension(deps: { env?: NodeJS.ProcessEnv; readConfig?: () => Promise<unknown>; runner?: BrowserRunner; lock?: BrowserLock; bridgeStream?: import("node:stream").Duplex; fetcher?: typeof fetch } = {}) {
+export function createPiBrowserExtension(deps: { env?: NodeJS.ProcessEnv; readConfig?: () => Promise<unknown>; runner?: BrowserRunner; lock?: BrowserLock; rpcInput?: import("node:stream").Readable; bridgeStream?: import("node:stream").Duplex; fetcher?: typeof fetch } = {}) {
   return (pi: ExtensionAPI) => {
     const env = deps.env ?? process.env
     let session: BrowserIdentities | undefined
     let nativeId: (() => string) | undefined
     let bridge: { close(): void } | undefined
     let bridgeLive = false
-    if (env.PI_BROWSER_RPC_FD === "3" && env.PI_WORKFLOW_CHILD !== "1") {
+    const rpcInput = env.PI_BROWSER_RPC_FD === "3" && env.PI_WORKFLOW_CHILD !== "1" ? deps.rpcInput ?? process.stdin : undefined
+    // End & archive closes RPC stdin. Start cleanup now: Pi awaits the agent and
+    // earlier shutdown handlers, which can exhaust the supervisor's grace period.
+    // Losing the optional preview bridge alone must not close the browser.
+    const onRpcEnd = () => { void session?.shutdown().catch(() => {}) }
+    if (rpcInput) {
       try {
         const stream = deps.bridgeStream ?? new Socket({ fd: 3, readable: true, writable: true })
         // The ordinary Pi RPC stdin keeps the process alive; this channel does not.
@@ -1109,6 +1114,7 @@ export function createPiBrowserExtension(deps: { env?: NodeJS.ProcessEnv; readCo
     }
     let startupError = "Browser support is disabled; enable settings.browser and rebuild the image"
     pi.on("session_start", async (_event, ctx) => {
+      rpcInput?.off("end", onRpcEnd)
       await session?.shutdown().catch(() => {})
       session = undefined
       nativeId = () => ctx.sessionManager.getSessionId()
@@ -1131,9 +1137,19 @@ export function createPiBrowserExtension(deps: { env?: NodeJS.ProcessEnv; readCo
         if (next.delegated && typeof env.PI_BROWSER_PARENT_TASK_ID === "string" && env.PI_BROWSER_PARENT_TASK_ID.length <= 256) next.parentTaskId = env.PI_BROWSER_PARENT_TASK_ID
         next.liveControl = bridgeLive && !next.delegated
         session = new BrowserIdentities(next)
+        if (rpcInput?.readableEnded) onRpcEnd()
+        else rpcInput?.once("end", onRpcEnd)
       } catch (e) { startupError = `Browser initialization failed: ${e instanceof Error ? e.message : String(e)}` }
     })
-    pi.on("session_shutdown", async () => { const old = session; session = undefined; bridgeLive = false; bridge?.close(); await old?.shutdown().catch(() => {}) })
+    pi.on("session_shutdown", async () => {
+      rpcInput?.off("end", onRpcEnd)
+      const old = session
+      session = undefined
+      bridgeLive = false
+      bridge?.close()
+      // shutdown() returns the same promise if RPC EOF already started it.
+      await old?.shutdown().catch(() => {})
+    })
     pi.events.on("agentbox:browser-delegation", (event: { reply: (env: Record<string, string>) => void }) => {
       event.reply(session?.delegationEnvironment() ?? {})
     })
