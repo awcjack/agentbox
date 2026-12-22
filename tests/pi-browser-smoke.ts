@@ -4,6 +4,7 @@
 // node --experimental-strip-types tests/pi-browser-smoke.ts /bin/agent-browser /bin/agentbox-browser-chromium
 import assert from "node:assert/strict"
 import { createServer } from "node:http"
+import { readFile, unlink } from "node:fs/promises"
 import { once } from "node:events"
 import { randomUUID } from "node:crypto"
 import { setTimeout as delay } from "node:timers/promises"
@@ -64,8 +65,12 @@ try {
   stage("parent: verify saved text")
   assert.match(text(await parent.execute({ action: "get", property: "text" })), /saved Alice/)
   stage("parent: JPEG screenshot")
-  const screenshot = await parent.execute({ action: "screenshot" })
-  assert(screenshot.content.some(c => c.type === "image" && c.mimeType === "image/jpeg"))
+  const screenshot = await parent.execute({ action: "screenshot", save: true })
+  const inline = screenshot.content.find(c => c.type === "image" && c.mimeType === "image/jpeg")
+  const savedPath = screenshot.details.artifact?.savedPath
+  assert(inline?.data && savedPath && text(screenshot).includes(savedPath))
+  assert.deepEqual(await readFile(savedPath), Buffer.from(inline.data, "base64"))
+  await unlink(savedPath)
   stage("parent: console capture")
   assert.match(text(await parent.execute({ action: "console" })), /fixture console message/)
   stage("child: attach distinct tab and open fixture")

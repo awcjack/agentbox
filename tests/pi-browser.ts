@@ -3,7 +3,7 @@
 import assert from "node:assert/strict"
 import { test, type TestContext } from "node:test"
 import { promises as fs } from "node:fs"
-import { join } from "node:path"
+import { dirname, isAbsolute, join } from "node:path"
 import { tmpdir } from "node:os"
 import { spawn } from "node:child_process"
 import { once } from "node:events"
@@ -247,10 +247,12 @@ test("validated actions expose no raw CLI flags, selectors, credentials, local f
   assert.deepEqual(browserArgs({ action: "open", url: "https://example.com" }), ["open", "https://example.com/"])
   assert.deepEqual(browserArgs({ action: "fill", ref: "@e1", text: "--cdp ws://host --config /tmp/evil" }), ["fill", "@e1", "--", "--cdp ws://host --config /tmp/evil"])
   assert.deepEqual(browserArgs({ action: "snapshot" }), ["snapshot", "-i"])
+  assert.deepEqual(browserArgs({ action: "screenshot", save: true }), ["screenshot"])
   assert.deepEqual(browserArgs({ action: "scroll" }), ["scroll", "down", "500"])
   assert.deepEqual(browserArgs({ action: "get", property: "text" }), ["get", "text", "body"])
   for (const request of [null, { action: "eval", text: "process.env" }, { action: "snapshot", flags: ["--cdp", "x"] },
-    { action: "screenshot", path: "/tmp/a" }, { action: "open", url: "file:///etc/passwd" },
+    { action: "screenshot", path: "/tmp/a" }, { action: "screenshot", save: "/tmp/a" }, { action: "screenshot", save: null },
+    { action: "snapshot", save: true }, { action: "resize", width: 640, height: 480, save: true }, { action: "open", url: "file:///etc/passwd" },
     { action: "open", url: "javascript:alert(1)" }, { action: "open", url: "https://user:pass@example.com" },
     { action: "open", url: "not a URL" }, { action: "get", property: "cdp-url" },
     { action: "click", ref: "#selector" }, { action: "click", ref: "--help" }, { action: "click", ref: "@e0" },
@@ -574,6 +576,7 @@ test("human takeover blocks visual model input and invalidates parent and delega
   for (const [session, frame] of [[parent, parentFrame], [child, childFrame]] as const) {
     await assert.rejects(session.execute({ action: "pointer", frameId: frame.frameId, x: 0, y: 0 }), { code: "browser_control_held" })
     await assert.rejects(session.execute({ action: "resize", width: 320, height: 240 }), { code: "browser_control_held" })
+    await assert.rejects(session.execute({ action: "screenshot", save: true }), { code: "browser_control_held" })
   }
   assert.equal(fake.calls.length, before)
   await control(parent, "release", { browserSessionId: parent.session, leaseId: lease.leaseId })
@@ -617,11 +620,55 @@ test("screenshots are bounded native JPEG images, never exposed paths, and tempo
   assert.deepEqual(Buffer.from(result.content[1].data!, "base64"), jpeg)
   assert.equal(result.details.artifact?.bytes, jpeg.length)
   assert.equal(result.details.artifact?.delivery, "inline")
+  assert(!("savedPath" in result.details.artifact))
   assert(!JSON.stringify(result).includes(session.root))
   assert.deepEqual(await fs.readdir(join(session.root, "tmp")), [])
   fake.screenshot = async path => { const bytes = Buffer.alloc(600 * 1024); jpeg.copy(bytes); await fs.writeFile(path, bytes) }
   const boundary = await session.execute({ action: "screenshot" })
   assert.equal(boundary.details.artifact?.bytes, 600 * 1024)
+})
+
+test("opt-in JPEG copies are private, match the inline frame and expire per identity", async t => {
+  const h = harness()
+  await h.start()
+  t.after(() => h.stop())
+  await h.execute({ action: "open", url: "https://example.test", identity: "work" })
+  const capture = async (identity: string) => {
+    const result = await h.execute({ action: "screenshot", identity, save: true })
+    const { savedPath, id } = result.details.artifact
+    assert(isAbsolute(savedPath) && savedPath.endsWith(".jpg"))
+    assert(result.content[0].text.includes(savedPath))
+    assert(!JSON.stringify(result).includes(h.root().PI_BROWSER_ROOT))
+    assert.equal(agentFrame(result).frameId, id)
+    assert.deepEqual(await fs.readFile(savedPath), Buffer.from(result.content[1].data, "base64"))
+    assert.equal((await fs.stat(savedPath)).mode & 0o777, 0o600)
+    assert.equal((await fs.stat(dirname(savedPath))).mode & 0o777, 0o700)
+    return savedPath
+  }
+  const first = await capture("work"), second = await capture("work"), other = await capture("default")
+  assert.notEqual(first, second)
+  assert.notEqual(dirname(first), dirname(other))
+  await fs.unlink(first) // PR upload cleanup must not break subsequent captures or close.
+  await h.execute({ action: "screenshot", identity: "work", save: false })
+  await h.execute({ action: "resize", identity: "work", width: 390, height: 844 })
+  assert.equal((await fs.readdir(dirname(second))).length, 1)
+  await h.execute({ action: "close", identity: "work" })
+  await assert.rejects(fs.stat(dirname(second)), { code: "ENOENT" })
+  assert.deepEqual(await fs.readFile(other), jpeg)
+  await h.stop()
+  await assert.rejects(fs.stat(dirname(other)), { code: "ENOENT" })
+})
+
+test("export limit does not disrupt inline screenshots; removing a copy frees a slot", async t => {
+  const { session } = await setup(t)
+  const save = () => session.execute({ action: "screenshot", save: true })
+  const first = await save()
+  for (let i = 1; i < 50; i++) await save()
+  await assert.rejects(save(), { code: "browser_screenshot_save_failed" })
+  assert.equal(session.uncertain, false)
+  agentFrame(await session.execute({ action: "screenshot" }))
+  await fs.unlink(first.details.artifact.savedPath)
+  agentFrame(await save())
 })
 
 for (const mode of ["oversized", "invalid", "symlink"] as const) test(`screenshot rejects ${mode} files and removes the artifact`, async t => {
@@ -632,7 +679,7 @@ for (const mode of ["oversized", "invalid", "symlink"] as const) test(`screensho
     if (mode === "symlink") await fs.symlink(outside, path)
     else await fs.writeFile(path, mode === "oversized" ? Buffer.alloc(600 * 1024 + 1) : Buffer.from("not JPEG"))
   }
-  await assert.rejects(session.execute({ action: "screenshot" }))
+  await assert.rejects(session.execute({ action: "screenshot", save: true }))
   assert.deepEqual(await fs.readdir(join(session.root, "tmp")), [])
   assert.deepEqual(await fs.readFile(outside), jpeg)
   assert.equal(session.uncertain, true)
