@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -14,7 +14,7 @@ const { FileModelsStore } = await import(pathToFileURL(`${root}/dist/core/models
 const { builtinProviders } = await import(pathToFileURL(`${root}/node_modules/@earendil-works/pi-ai/dist/providers/all.js`));
 const extension = new URL("../extensions/pi-codex-accounts.ts", import.meta.url).pathname;
 const directory = await mkdtemp(join(tmpdir(), "pi-codex-restore-"));
-async function state(args, updateCatalog, windowCommand) {
+async function state(args, updateCatalog, command) {
   const child = spawn(process.execPath, [`${root}/dist/cli.js`, "--mode", "rpc", "--offline",
     "--no-extensions", "-e", extension, "--no-skills", "--no-prompt-templates",
     "--no-themes", "--no-context-files", "--no-tools", ...args], {
@@ -24,7 +24,8 @@ async function state(args, updateCatalog, windowCommand) {
   });
   let output = "", stderr = "", timer, initialState, initialModels, awaitingRefresh = false;
   const events = [];
-  let windowResponse;
+  let commandResponse;
+  const readState = () => child.stdin.write(JSON.stringify({ id: "state", type: "get_state" }) + "\n");
   child.stderr.on("data", (chunk) => { stderr += chunk; });
   try {
     return await new Promise((resolve, reject) => {
@@ -38,12 +39,15 @@ async function state(args, updateCatalog, windowCommand) {
           let record;
           try { record = JSON.parse(line); } catch { events.push(line); continue; }
           if (record.type === "extension_error") events.push(record);
-          if (record.id === "window") windowResponse = record;
+          if (record.id === "command" && record.type === "response") {
+            commandResponse = record;
+            readState();
+          }
           if (record.id === "state") initialState = record;
           if (record.id === "models") initialModels = record;
           if (record.id === "refreshed") {
             resolve({ ...initialState, initialModels, refreshedModels: record, diagnostics: { stderr, events, args } });
-          } else if (initialState && initialModels && (!windowCommand || windowResponse) && !awaitingRefresh) {
+          } else if (initialState && initialModels && !awaitingRefresh) {
             if (updateCatalog) {
               awaitingRefresh = true;
               const update = updateCatalog;
@@ -51,15 +55,15 @@ async function state(args, updateCatalog, windowCommand) {
               Promise.resolve().then(update).then(() => {
                 child.stdin.write(JSON.stringify({ id: "refreshed", type: "get_available_models", refresh: true }) + "\n");
               }).catch(reject);
-            } else resolve({ ...initialState, initialModels, windowResponse, diagnostics: { stderr, events, args } });
+            } else resolve({ ...initialState, initialModels, commandResponse, diagnostics: { stderr, events, args } });
           }
         }
       });
       // Queue the web model-picker request before startup finishes; checking only
       // get_state misses a catalog that is temporarily missing an authenticated alias.
-      if (windowCommand) child.stdin.write(JSON.stringify({ id: "window", ...windowCommand }) + "\n");
-      child.stdin.write(JSON.stringify({ id: "models", type: "get_available_models" }) + "\n"
-        + JSON.stringify({ id: "state", type: "get_state" }) + "\n");
+      child.stdin.write(JSON.stringify({ id: "models", type: "get_available_models" }) + "\n");
+      if (command) child.stdin.write(JSON.stringify({ id: "command", ...command }) + "\n");
+      else readState();
     });
   } finally {
     clearTimeout(timer);
@@ -142,7 +146,31 @@ try {
     defaultProvider: provider, defaultModel: model,
   }));
   await settings(native.id, "gpt-6.1-sol");
-  await mkdir(join(directory, "history"));
+  const history = join(directory, "history");
+  await mkdir(history);
+  // A successful window change must survive process exit even before the first prompt.
+  const freshId = randomUUID();
+  const freshArgs = ["--session-dir", history, "--provider", "codex-work", "--model", astra];
+  await state([...freshArgs, "--session-id", randomUUID()]);
+  assert.deepEqual(await readdir(history), [], "untouched sessions stay ephemeral");
+  const freshWindow = { type: "set_context_window", provider: "codex-work", modelId: astra, tokens: 872000 };
+  const fresh = await state([...freshArgs, "--session-id", freshId], undefined, freshWindow);
+  assert.equal(fresh.commandResponse.success, true, fresh.commandResponse.error);
+  const files = await readdir(history);
+  assert.equal(files.length, 1, "explicit context choice creates resumable history before the first prompt");
+  const resumeFresh = ["--session", join(history, files[0])];
+  for (let restart = 0; restart < 2; restart++) {
+    const reopened = await state(resumeFresh);
+    expect(reopened, "codex-work", astra);
+    assert.equal(reopened.data.sessionId, freshId);
+    assert.equal(reopened.data.messageCount, 0);
+    assert.equal(reopened.data.model.contextWindow, freshWindow.tokens);
+  }
+  const other = await state([...freshArgs, "--session-id", randomUUID()]);
+  assert.equal(other.data.model.contextWindow, other.data.contextLimits.defaultTokens);
+  const resetFresh = await state(resumeFresh, undefined, { ...freshWindow, tokens: null });
+  assert.equal(resetFresh.commandResponse.success, true);
+  assert.equal((await state(resumeFresh)).data.model.contextWindow, fresh.data.contextLimits.defaultTokens);
   const sessionPath = join(directory, "history", "resume.jsonl");
   const timestamp = new Date().toISOString();
   for (const modelId of ["gpt-6.1-sol", remote.id, "configured-codex"]) {
@@ -162,15 +190,29 @@ try {
       const setWindow = (tokens) => state(["--session", sessionPath], undefined,
         { type: "set_context_window", provider: "codex-work", modelId, tokens });
       const changed = await setWindow(612345);
-      assert.equal(changed.windowResponse.success, true, changed.windowResponse.error);
+      assert.equal(changed.commandResponse.success, true, changed.commandResponse.error);
       assert.equal(changed.data.model.contextWindow, 612345);
       assert.equal(changed.data.contextLimits.defaultTokens, 500000);
       assert.equal(changed.initialModels.data.models.find((m) => m.provider === "codex-work" && m.id === modelId).contextWindow, 500000);
+      // Provider registration after startup rebinds even unrelated models to the catalog.
+      const register = join(directory, "register.ts");
+      await writeFile(register, `export default function(pi) {
+        pi.registerCommand("refresh-fixture", { handler: async () => {
+          pi.registerProvider("late-fixture", {
+            baseUrl: "https://example.invalid", api: "openai-completions", apiKey: "unused-offline-fixture",
+            models: [{ id: "late", name: "Late fixture" }],
+          });
+        } });
+      }`);
+      const refreshed = await state(["--session", sessionPath, "-e", register], undefined,
+        { type: "prompt", message: "/refresh-fixture" });
+      assert.equal(refreshed.commandResponse.data?.disposition, "handled", JSON.stringify(refreshed.diagnostics));
+      assert.equal(refreshed.data.model.contextWindow, 612345, "late provider registration preserves the resumed window");
       const rejected = await setWindow(872001);
-      assert.equal(rejected.windowResponse.success, false);
+      assert.equal(rejected.commandResponse.success, false);
       assert.equal(rejected.data.model.contextWindow, 612345, "resume restores only the validated choice");
       const reset = await setWindow(null);
-      assert.equal(reset.windowResponse.success, true);
+      assert.equal(reset.commandResponse.success, true);
       assert.equal(reset.data.model.contextWindow, 500000);
     }
     // Two independent restarts must both restore the alias rather than the default account.
