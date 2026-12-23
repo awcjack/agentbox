@@ -1,6 +1,6 @@
 import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
 import { EventEmitter } from "node:events";
-import { closeSync, constants, fstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync } from "node:fs";
+import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync } from "node:fs";
 import { mkdir, mkdtemp, writeFile, rename, rm, stat, open, opendir, realpath } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -12,6 +12,7 @@ import { browseFolders, containsFolder, selectFolder } from "./folders.mjs";
 import { buildSandboxLaunch } from "./sandbox.mjs";
 import { DownloadError, readWorkspaceDownload } from "./downloads.mjs";
 import { createBrowserClient } from "./browser-channel.mjs";
+import { createEvidenceStore } from "./browser-evidence.mjs";
 import { createPostBroker } from "./post-broker.mjs";
 import { pathToFileURL } from "node:url";
 import { createFileDefaultsStore, projectDefaults } from "./defaults-store.mjs";
@@ -253,6 +254,7 @@ const SCOPES = new Set([
   "browser:read",
   "browser:control",
   "browser:settings",
+  "browser:evidence",
 ]);
 
 const DIALOG_METHODS = new Set(["confirm", "editor", "input", "select"]);
@@ -731,6 +733,7 @@ export function normalizeConfig(runtimeConfig, environment = process.env, depend
     executable,
     sandbox,
     browserEnabled: root.browser?.enable === true,
+    evidenceEnabled: root.browser?.enable === true && root.browser.evidence === true,
     managedBrowserIdleTimeoutMs: validBrowserIdleTimeout(root.browser?.idleTimeoutMs) ? root.browser.idleTimeoutMs : 1_800_000,
     tokens,
     profiles,
@@ -850,8 +853,36 @@ function safeWrite(stream, object) {
   stream.write(`${data}\n`);
 }
 
+// Pi has a private /tmp. Bind only this conversation's inbox, not the
+// supervisor's temp directory. Use the launch identity (never child-reported
+// get_state data) so resuming the same history can see earlier uploads.
+function sandboxUploads(profileName, sessionDir, nativeId) {
+  const scope = createHash("sha256").update(JSON.stringify([profileName, sessionDir, nativeId.toLowerCase()])).digest("hex");
+  const path = join(realpathSync(tmpdir()), `pi-uploads-${scope}`);
+  try { mkdirSync(path, { mode: 0o700 }); }
+  catch (error) { if (error.code !== "EEXIST") throw error; }
+  const info = lstatSync(path);
+  if (!info.isDirectory() || info.uid !== process.geteuid() || (info.mode & 0o777) !== 0o700) {
+    throw new Error("sandbox upload storage must be a private, runtime-owned directory");
+  }
+  return {
+    path,
+    validate(currentId) {
+      if (currentId.toLowerCase() !== nativeId.toLowerCase()) {
+        throw new HttpError(409, "conversation_stale", "Restart the changed conversation before uploading.");
+      }
+      // Temp cleaners can remove or replace a path while bwrap still has the
+      // old directory mounted. Never acknowledge a write to its replacement.
+      const current = lstatSync(path, { throwIfNoEntry: false });
+      if (!current || current.dev !== info.dev || current.ino !== info.ino || current.mode !== info.mode || current.uid !== info.uid) {
+        throw new HttpError(503, "upload_unavailable", "Upload storage changed; restart the session before uploading.");
+      }
+    },
+  };
+}
+
 class Session extends EventEmitter {
-  constructor({ id, profileName, profile, resume, resumePath, name, folder, config, hiddenMcp, browserIdleTimeoutMs, postBroker, defaultsStore, spawnProcess, signalProcessGroup, now, uuid, diagnose }) {
+  constructor({ id, profileName, profile, resume, resumePath, name, folder, config, hiddenMcp, browserIdleTimeoutMs, evidence, postBroker, defaultsStore, spawnProcess, signalProcessGroup, now, uuid, diagnose }) {
     super();
     this.id = id;
     this.profileName = profileName;
@@ -902,7 +933,12 @@ class Session extends EventEmitter {
     else args.push("--session-id", this.nativeSessionId);
     if (name) args.push("--name", name);
     args.push(...profile.args);
-    if (config.sandbox.enable) mkdirSync(profile.sessionDir, { recursive: true, mode: 0o700 });
+    let sandbox = config.sandbox;
+    if (sandbox.enable) {
+      mkdirSync(profile.sessionDir, { recursive: true, mode: 0o700 });
+      this.uploads = sandboxUploads(profileName, profile.sessionDir, this.nativeSessionId);
+      sandbox = { ...sandbox, readOnlyPaths: [...sandbox.readOnlyPaths, this.uploads.path] };
+    }
     const browserRpcFd = config.browserEnabled ? 3 : undefined;
     const postRpcFd = postBroker ? 5 : undefined;
     const defaultsRpcFd = config.sandbox.enable ? 6 : undefined;
@@ -910,10 +946,15 @@ class Session extends EventEmitter {
     // Child RPC output is untrusted: get_state may update display state, but it
     // must never change the identity authorized for the messaging channel.
     const postSessionId = resume ?? id;
-    const launch = buildSandboxLaunch({ sandbox: config.sandbox, profile, executable: config.executable, args, browserRpcFd, postRpcFd, defaultsRpcFd });
-    const env = { ...SAFE_CHILD_ENV, ...profile.env };
+    const catalog = sandbox.enable && profile.env.PI_OFFLINE === undefined && !args.includes("--offline")
+      ? config.publicCatalog?.seed() : undefined;
+    const launch = buildSandboxLaunch({ sandbox, profile, executable: config.executable, args, browserRpcFd, postRpcFd, defaultsRpcFd, seedCatalog: Boolean(catalog) });
+    const env = { ...SAFE_CHILD_ENV, ...profile.env, PI_AGENTBOX_RPC: "1" };
     delete env[PROJECT_MCP_ENV];
     if (hiddenMcp.length) env[PROJECT_MCP_ENV] = JSON.stringify(hiddenMcp);
+    this.evidence = evidence;
+    delete env.PI_RPC_BROWSER_EVIDENCE;
+    if (evidence) env.PI_RPC_BROWSER_EVIDENCE = id;
     delete env.PI_BROWSER_RPC_FD;
     delete env.PI_RPC_BROWSER_IDLE_TIMEOUT_MS;
     delete env.PI_POST_BROKER_FD;
@@ -929,7 +970,7 @@ class Session extends EventEmitter {
       cwd: profile.cwd,
       env,
       stdio: defaultsRpcFd === 6
-        ? ["pipe", "pipe", "pipe", browserRpcFd === 3 ? "pipe" : "ignore", launch.argumentData ? "pipe" : "ignore", postRpcFd === 5 ? "pipe" : "ignore", "pipe"]
+        ? ["pipe", "pipe", "pipe", browserRpcFd === 3 ? "pipe" : "ignore", launch.argumentData ? "pipe" : "ignore", postRpcFd === 5 ? "pipe" : "ignore", "pipe", ...(catalog ? ["pipe"] : [])]
         : launch.argumentData
           ? ["pipe", "pipe", "pipe", browserRpcFd === 3 ? "pipe" : "ignore", "pipe"]
           : browserRpcFd === 3 ? ["pipe", "pipe", "pipe", "pipe"] : ["pipe", "pipe", "pipe"],
@@ -938,7 +979,10 @@ class Session extends EventEmitter {
     });
 
     this.browserChannel = browserRpcFd === 3 && this.child.stdio?.[3]
-      ? createBrowserClient(this.child.stdio[3]) : null;
+      ? createBrowserClient(this.child.stdio[3], { receiveEvidence: evidence && (record => {
+        if (this.stopping || this.exit || this.nativeSessionId !== id || !config.evidenceEnabled) throw new Error();
+        return evidence.receive(record);
+      }) }) : null;
     this.browserPending = 0;
     if (postRpcFd === 5) {
       if (!this.child.stdio?.[5]) {
@@ -992,6 +1036,11 @@ class Session extends EventEmitter {
       this.child.stdio[4].on("error", () => {});
       this.child.stdio[4].end(launch.argumentData);
     }
+    if (catalog) {
+      // Bubblewrap consumes fd 7 before exec; never accept updates from Pi.
+      this.child.stdio[7].on("error", () => {});
+      this.child.stdio[7].end(catalog);
+    }
     this.publish({ type: "supervisor", event: "session_started", sessionId: id });
     this.diagnose("session_started");
   }
@@ -1010,6 +1059,7 @@ class Session extends EventEmitter {
       nativeSessionId: this.nativeSessionId,
       ...(this.folder === undefined ? {} : { folder: this.folder }),
       conversationReplacing: this.conversationReplacing,
+      ...(this.evidence ? { verificationEvidence: 1 } : {}),
       compactAllowed: this.profile.allowedCommands.has("compact"),
       contextWindowAllowed: this.profile.allowedCommands.has("set_context_window"),
       latestEventId: this.events.nextId - 1,
@@ -1093,7 +1143,13 @@ class Session extends EventEmitter {
   }
 
   onRecord(record) {
-    this.agentReady = true;
+    if (!this.agentReady) {
+      this.agentReady = true;
+      this.diagnose("session_first_output", { startupMs: this.now() - this.createdAt });
+    }
+    if (record.type === "tool_execution_end" && record.result?.details?.evidence !== undefined) {
+      if (this.nativeSessionId !== this.id || !this.evidence?.confirm(record)) delete record.result.details.evidence;
+    }
     if (["agent_start", "agent_end", "agent_settled", "auto_retry_start", "auto_retry_end", "compaction_start", "compaction_end", "summarization_retry_scheduled", "summarization_retry_attempt_start", "summarization_retry_finished"].includes(record.type)) {
       this.diagnose(record.type, {
         attempt: record.attempt, maxAttempts: record.maxAttempts, delayMs: record.delayMs,
@@ -1160,6 +1216,10 @@ class Session extends EventEmitter {
     if (record.type === "response" && record.command === "get_state" && record.success && record.data) {
       if (typeof record.data.sessionName === "string") this.name = record.data.sessionName;
       if (NATIVE_SESSION_ID_RE.test(record.data.sessionId ?? "") && record.data.sessionId !== this.nativeSessionId) {
+        if (this.evidence) {
+          this.evidence.dispose();
+          this.browserChannel?.close();
+        }
         this.nativeSessionId = record.data.sessionId;
         this.truncated = false;
       }
@@ -1624,7 +1684,7 @@ function browserRequest(body) {
   return { operation, payload: { ...payload, identity: payload.identity === undefined || payload.identity === "" ? "default" : payload.identity } };
 }
 
-function browserResult(data, operation, nativeSessionId, payload, canControl) {
+function browserResult(data, operation, nativeSessionId, payload, canControl, evidenceEnabled) {
   const invalid = () => { throw new HttpError(502, "browser_failed", "Browser operation failed"); };
   if (!browserObject(data) || data.version !== 1 || data.nativeSessionId !== nativeSessionId || !browserId(data.browserSessionId)
     || (data.identity === undefined ? "default" : data.identity) !== payload.identity
@@ -1645,8 +1705,11 @@ function browserResult(data, operation, nativeSessionId, payload, canControl) {
       || new Set(identities.map((entry) => entry.name)).size !== identities.length
       || !identities.some((entry) => entry.name === "default")
       || !identities.some((entry) => entry.name === base.identity && entry.ready === data.ready)) invalid();
+    const evidence = evidenceEnabled && data.capabilities.evidence === 1;
+    if (evidence && data.recording !== null && !identities.some(entry => entry.name === data.recording)) invalid();
     return { ...base, identities: identities.map(({ name, ready }) => ({ name, ready })), available: true, ready: data.ready, ownership: data.ownership,
-      capabilities: { liveView: true, takeover: true }, control: control(), permissions: { view: true, control: canControl } };
+      ...(evidence ? { recording: data.recording } : {}),
+      capabilities: { liveView: true, takeover: true, ...(evidence ? { evidence: 1 } : {}) }, control: control(), permissions: { view: true, control: canControl } };
   }
   if (operation === "frame") {
     if (!browserId(data.frameId) || !browserTime(data.createdAt) || !Number.isInteger(data.width) || data.width < 320 || data.width > 2560 || !Number.isInteger(data.height) || data.height < 240 || data.height > 1600 || data.mimeType !== "image/jpeg"
@@ -1717,7 +1780,7 @@ export function createRuntime(runtimeConfig, dependencies = {}) {
       throw new Error("piRpcApi.sandbox.executable must resolve to an immutable Nix store path");
     }
   }
-  const config = { ...normalizedConfig, executable, sandbox };
+  const config = { ...normalizedConfig, executable, sandbox, publicCatalog: dependencies.publicCatalog };
   const spawnProcess = dependencies.spawn;
   if (typeof spawnProcess !== "function") throw new Error("createRuntime requires dependencies.spawn");
   const now = dependencies.now ?? Date.now;
@@ -1743,6 +1806,8 @@ export function createRuntime(runtimeConfig, dependencies = {}) {
   const uuid = dependencies.randomUUID ?? randomUUID;
   const signalProcessGroup = dependencies.signalProcessGroup ?? ((pid, signal) => process.kill(-pid, signal));
   const sessions = new Map();
+  const bindEvidence = createEvidenceStore(now);
+  let evidenceReads = 0;
   const creating = new Set();
   const conversationSources = new Set();
   const preparing = new Set();
@@ -1936,7 +2001,7 @@ export function createRuntime(runtimeConfig, dependencies = {}) {
           try { await archiveHistory(profile, id); }
           catch { throw new HttpError(502, "archive_failed", "saved session could not be archived"); }
           for (const [key, session] of sessions) {
-            if (session.exit && session.nativeSessionId.toLowerCase() === id.toLowerCase()) sessions.delete(key);
+            if (session.exit && session.nativeSessionId.toLowerCase() === id.toLowerCase()) { session.evidence?.dispose(); sessions.delete(key); }
           }
         } finally { creating.delete(reservation); }
         response.statusCode = 204;
@@ -2002,7 +2067,13 @@ export function createRuntime(runtimeConfig, dependencies = {}) {
         const body = await readJson(request, config.limits.maxBodyBytes);
         if (!body || typeof body !== "object" || Array.isArray(body)) throw new HttpError(400, "invalid_session", "session request must be an object");
         const keys = Object.keys(body);
-        if (keys.some((key) => !["profile", "cwd", "resume", "name", "folder"].includes(key))) throw new HttpError(400, "invalid_session", "session request contains an unknown field");
+        if (keys.some((key) => !["profile", "cwd", "resume", "name", "folder", "verificationEvidence"].includes(key))) throw new HttpError(400, "invalid_session", "session request contains an unknown field");
+        let evidenceOwner;
+        if (body.verificationEvidence !== undefined) {
+          if (body.verificationEvidence !== true || body.resume !== undefined) throw new HttpError(400, "invalid_session", "verificationEvidence requires a fresh session and true");
+          evidenceOwner = authenticate(request, config, "browser:evidence");
+          if (!config.evidenceEnabled) throw new HttpError(409, "browser_evidence_unsupported", "Verification evidence is disabled");
+        }
         if (body.profile !== undefined && (typeof body.profile !== "string" || !config.profiles.has(body.profile))) throw new HttpError(400, "invalid_profile", "a configured profile is required");
         if (body.profile === undefined && body.cwd === undefined) body.profile = config.profiles.has("default") ? "default" : config.profiles.keys().next().value;
         let folder;
@@ -2076,7 +2147,7 @@ export function createRuntime(runtimeConfig, dependencies = {}) {
             }
           }
           if (shuttingDown) throw new HttpError(503, "shutting_down", "runtime is shutting down");
-          session = new Session({ id, profileName: body.profile, profile, resume: body.resume, resumePath, name: body.name, folder, config, hiddenMcp, browserIdleTimeoutMs, postBroker, defaultsStore, spawnProcess, signalProcessGroup, now, uuid, diagnose });
+          session = new Session({ id, evidence: evidenceOwner && bindEvidence(id, evidenceOwner), profileName: body.profile, profile, resume: body.resume, resumePath, name: body.name, folder, config, hiddenMcp, browserIdleTimeoutMs, postBroker, defaultsStore, spawnProcess, signalProcessGroup, now, uuid, diagnose });
           if (saved?.selection) {
             session.conversationLocked = true;
             preparing.add(session);
@@ -2097,11 +2168,31 @@ export function createRuntime(runtimeConfig, dependencies = {}) {
         return json(response, 201, { session: session.metadata() });
       }
 
-      const match = /^\/v1\/sessions\/([^/]+)(?:\/(rpc|events|ui|conversation|export|auto|uploads|downloads|browser(?:\/frame|\/control)?|subagents\/[^/]+))?$/.exec(url.pathname);
+      const match = /^\/v1\/sessions\/([^/]+)(?:\/(rpc|events|ui|conversation|export|auto|uploads|downloads|artifacts\/[a-f0-9-]{36}|browser(?:\/frame|\/control)?|subagents\/[^/]+))?$/.exec(url.pathname);
       if (!match || !SESSION_ID_RE.test(match[1])) throw new HttpError(404, "not_found", "route not found");
       const session = sessions.get(match[1]);
-      if (!session) throw new HttpError(404, "session_not_found", "session not found");
       const action = match[2];
+      if (action?.startsWith("artifacts/")) {
+        const principal = authenticate(request, config, "browser:evidence");
+        authenticate(request, config, "sessions:read");
+        if (!["GET", "DELETE"].includes(request.method)) throw new HttpError(405, "method_not_allowed", "Use GET or DELETE");
+        const store = session?.evidence;
+        const item = config.evidenceEnabled && store?.owner === principal && session.id === session.nativeSessionId
+          && !session.stopping && store.get(action.slice("artifacts/".length));
+        if (!item) throw new HttpError(404, "artifact_not_found", "Evidence unavailable");
+        response.setHeader("Cache-Control", "no-store");
+        if (request.method === "DELETE") { store.release(item); response.writeHead(204); return response.end(); }
+        if (evidenceReads >= 4) throw new HttpError(429, "browser_busy", "Too many active transfers");
+        evidenceReads++;
+        response.once("close", () => { evidenceReads--; });
+        response.setTimeout(30000, () => response.destroy());
+        response.writeHead(200, { "Content-Type": item.meta.mimeType, "Content-Length": item.bytes.length, "X-Content-Type-Options": "nosniff" });
+        return response.end(item.bytes);
+      }
+      if (!session) throw new HttpError(404, "session_not_found", "session not found");
+      if (session.evidence && request.method !== "GET" && authenticate(request, config, "browser:evidence") !== session.evidence.owner) {
+        throw new HttpError(403, "insufficient_scope", "Verification session belongs to another principal");
+      }
       if (action?.startsWith("subagents/")) {
         authenticate(request, config, "sessions:read");
         if (request.method !== "GET") throw new HttpError(405, "method_not_allowed", "subagent transcripts are read-only");
@@ -2196,7 +2287,7 @@ export function createRuntime(runtimeConfig, dependencies = {}) {
           }
           validate();
           let result;
-          try { result = browserResult(data, operation, nativeSessionId, payload, canControl); }
+          try { result = browserResult(data, operation, nativeSessionId, payload, canControl, !!session.evidence); }
           catch (error) { channel.close(); throw error; }
           // Browser deadlines are server timestamps. Include a server clock
           // sample so web clients need not compare them to their wall clock.
@@ -2362,6 +2453,7 @@ export function createRuntime(runtimeConfig, dependencies = {}) {
             for (const event of startupEvents) child.publish(event);
           }
           child.conversationLocked = false;
+          if (session.id === child.id) session.evidence?.dispose();
           sessions.set(child.id, child);
           committed = true;
           child.publish({ type: "supervisor", event: "conversation_changed", action: body.action,
@@ -2395,6 +2487,7 @@ export function createRuntime(runtimeConfig, dependencies = {}) {
         if (!session.exit) throw new HttpError(502, "stop_failed", "Pi has not exited; session ownership is retained");
         try { await archiveHistory(session.profile, session.nativeSessionId); }
         catch { throw new HttpError(502, "archive_failed", "Pi has stopped, but archiving failed; session ownership is retained so ending can be retried"); }
+        session.evidence?.dispose();
         sessions.delete(session.id);
         response.statusCode = 204;
         return response.end();
@@ -2456,10 +2549,12 @@ export function createRuntime(runtimeConfig, dependencies = {}) {
         let directory;
         try {
           // mkdtemp creates a private 0700 directory; never use client path components.
-          directory = await mkdtemp(join(tmpdir(), "pi-upload-"));
+          session.uploads?.validate(session.nativeSessionId);
+          directory = await mkdtemp(join(session.uploads?.path ?? tmpdir(), "pi-upload-"));
           const path = join(directory, "file");
           await writeFile(path, bytes, { flag: "wx", mode: 0o600 });
           validate();
+          session.uploads?.validate(session.nativeSessionId);
           session.touch();
           return json(response, 201, { path, size: bytes.length, nativeSessionId: session.nativeSessionId });
         } catch (error) {
@@ -2544,7 +2639,7 @@ export function createRuntime(runtimeConfig, dependencies = {}) {
       const activeWork = session.status === "running"
         && (session.agentBusy || session.agentCompacting || session.compactRpc?.status === "pending"
           || session.promptRpc?.status === "pending" || session.pendingUi.size > 0 || session.browserPending > 0);
-      if (!activeWork && !session.conversationLocked && session.clients.size === 0 && session.pending.size === 0 && session.lastActivityAt < cutoff) {
+      if (!activeWork && !session.evidence?.retained() && !session.conversationLocked && session.clients.size === 0 && session.pending.size === 0 && session.lastActivityAt < cutoff) {
         session.stop("idle_cleanup").then(() => {
           if (session.exit && sessions.get(id) === session && !session.conversationLocked) sessions.delete(id);
         }).catch(() => {});
@@ -2582,6 +2677,7 @@ export function createRuntime(runtimeConfig, dependencies = {}) {
         : Promise.resolve();
       await Promise.allSettled([...sessions.values(), ...preparing].map((session) => session.stop("runtime_shutdown")));
       await closeServer;
+      for (const session of sessions.values()) session.evidence?.dispose();
       postBroker?.close();
       clearTimeout(forceClose);
       sessions.clear();

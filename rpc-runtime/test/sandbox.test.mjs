@@ -192,10 +192,13 @@ enabledTest("bootstrap uses private writable config copies and never persists re
   input.executable = process.env.TEST_BASH ?? "/bin/sh";
   const seed = join(input.root, "seeds");
   mkdirSync(seed);
-  for (const name of ["auth.json", "settings.json", "models.json"]) {
+  for (const name of ["auth.json", "settings.json", "models.json", "models-store.json"]) {
     writeFileSync(join(seed, name), JSON.stringify({ fixture: name }));
     chmodSync(join(seed, name), 0o400);
   }
+  const jiti = join(input.root, "image-cache");
+  mkdirSync(jiti);
+  writeFileSync(join(jiti, "fixture.mjs"), "compiled", { mode: 0o444 });
   const injected = join(input.root, "injected-startup");
   const unexpected = join(input.root, "unexpected-startup-effect");
   writeFileSync(injected, `printf injected > '${unexpected}'\n`);
@@ -204,6 +207,7 @@ enabledTest("bootstrap uses private writable config copies and never persists re
     input.args = ["-peu", "-c", `test "$PI_CODING_AGENT_DIR" = "$1"; test ! -e "$1/auth.json.lock"; IFS= read -r initial < "$1/auth.json" || :; test "$initial" = '{"fixture":"auth.json"}'; printf refreshed > "$1/auth.json"; : > "$1/auth.json.lock"; printf changed > "$1/settings.json"; printf changed > "$1/models.json"`, "fixture-bootstrap", home];
     const launch = buildSandboxLaunch(input);
     const command = launch.args.slice(launch.args.indexOf("--") + 1);
+    command[3] = command[3].replaceAll("/etc/agentbox/pi-jiti", jiti).replaceAll("/home/agent/.cache", join(home, ".cache"));
     command[5] = seed;
     command[6] = home;
     // Execute ONLY the extracted trusted bootstrap against fixture directories.
@@ -212,6 +216,11 @@ enabledTest("bootstrap uses private writable config copies and never persists re
     assert.equal(result.status, 0, result.stderr || result.error?.message);
     assert.ok(!existsSync(unexpected), "bootstrap must not source injected shell startup files");
     assert.equal(readFileSync(join(home, "auth.json"), "utf8"), "refreshed");
+    assert.deepEqual(JSON.parse(readFileSync(join(home, "models-store.json"))), { fixture: "models-store.json" });
+    writeFileSync(join(home, "models-store.json"), "child-only");
+    const compiled = join(home, ".cache/pi/jiti/fixture.mjs");
+    assert.equal(readFileSync(compiled, "utf8"), "compiled");
+    writeFileSync(compiled, "child-only");
     assert.equal(statSync(join(home, "auth.json")).mode & 0o777, 0o600);
     for (const name of ["auth.json", "settings.json", "models.json"]) assert.deepEqual(JSON.parse(readFileSync(join(seed, name), "utf8")), { fixture: name });
   }

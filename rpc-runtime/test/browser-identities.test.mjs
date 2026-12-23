@@ -14,8 +14,8 @@ function result(native, identity, operation) {
   if (operation === "frame") return { ...binding, frameId: "frame-one", createdAt: 100, width: 1280, height: 720, mimeType: "image/jpeg", data: "/9j/AA==", refs: [], control: { mode: "agent" } };
   return { ...binding, accepted: true, leaseId: "lease-one", expiresAt: 30000 };
 }
-async function fixture(t, handler) {
-  const runtime = createRuntime({ piRpcApi: {
+async function fixture(t, handler, evidence = false) {
+  const runtime = createRuntime({ browser: { enable: evidence, evidence }, piRpcApi: {
     host: "127.0.0.1", port: 0, executable: "/bin/pi", allowedOrigins: ["https://client.example"],
     auth: { tokens: [{ sha256: createHash("sha256").update(token).digest("hex"), scopes: ["*"] }] },
     profiles: { default: { cwd: "/workspace" } }, limits: { shutdownGraceMs: 10, killGraceMs: 10 },
@@ -37,7 +37,7 @@ async function fixture(t, handler) {
     }, ...(body ? { body: JSON.stringify(body) } : {}) });
     return { status: response.status, body: await response.json() };
   }
-  const created = await http("/v1/sessions", {}), id = created.body.session.id;
+  const created = await http("/v1/sessions", evidence ? { verificationEvidence: true } : {}), id = created.body.session.id;
   let closed = false;
   const calls = [];
   runtime.sessions.get(id).browserChannel = {
@@ -86,6 +86,17 @@ test("HTTP frames expose only public tab fields and tab changes require a frame-
   assert.equal(f.calls.length, 4);
   tabs[1].active = true;
   assert.equal((await f.http("/frame?identity=work")).status, 502);
+});
+
+test("status projects the active recording across identities, without exposing target internals", async t => {
+  const f = await fixture(t, (native, identity, op) => {
+    const status = result(native, identity, op);
+    return { ...status, capabilities: { ...status.capabilities, evidence: 1 }, recording: "work", target: "private" };
+  }, true);
+  const status = await f.http();
+  assert.equal(status.body.recording, "work");
+  assert.equal(status.body.capabilities.evidence, 1);
+  assert.equal(status.body.target, undefined);
 });
 
 test("HTTP empty identity inputs normalize to default for every operation", async t => {

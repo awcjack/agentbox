@@ -20,6 +20,26 @@ function pair() {
 }
 const record = (extra = {}) => ({ version: 1, type: "request", id: "opaque-id", nativeSessionId: NATIVE, operation: "status", payload: {}, principal: "principal", ...extra });
 
+test("reverse evidence chunks cannot satisfy preview requests or exceed the ack window", async () => {
+  const [a, b] = pair();
+  const seen = [];
+  const client = createBrowserClient(a, { receiveEvidence(record) {
+    assert(record.data.length <= 262144);
+    seen.push(record.offset);
+    if (record.offset) return { id: NATIVE, version: 1, kind: "recording", bytes: record.size };
+    return null;
+  } });
+  const peer = serveBrowserChannel(b, async () => ({ ready: true }));
+  const [meta, status] = await Promise.all([
+    peer.evidence({ nativeSessionId: NATIVE, kind: "recording" }, Buffer.alloc(300000), AbortSignal.timeout(2000)),
+    client.request(NATIVE, "status"),
+  ]);
+  assert.deepEqual(seen, [0, 192 * 1024]);
+  assert.equal(meta.kind, "recording");
+  assert.deepEqual(status, { ready: true });
+  client.close();
+});
+
 test("duplex channel correlates concurrent results and safe public errors", async () => {
   const [a, b] = pair();
   const client = createBrowserClient(a);

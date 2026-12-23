@@ -16,6 +16,8 @@ const MESSAGES = Object.freeze({
   invalid_browser_request: "Invalid browser request",
   browser_session_changed: "Browser session changed",
   browser_failed: "Browser operation failed",
+  browser_evidence_failed: "browser_evidence_failed",
+  browser_evidence_limit: "browser_evidence_limit",
 });
 const object = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 const keys = (value, expected) => object(value) && Object.keys(value).length === expected.length && expected.every((key) => Object.hasOwn(value, key));
@@ -87,11 +89,20 @@ function transport(stream, onRecord, onClose) {
   };
 }
 
-export function createBrowserClient(stream, { timeoutMs = BROWSER_REQUEST_TIMEOUT_MS, maxPending = 4 } = {}) {
+export function createBrowserClient(stream, { timeoutMs = BROWSER_REQUEST_TIMEOUT_MS, maxPending = 4, receiveEvidence } = {}) {
   if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > BROWSER_REQUEST_TIMEOUT_MS
     || !Number.isSafeInteger(maxPending) || maxPending < 1 || maxPending > 4) throw new TypeError("Invalid browser channel limits");
   const pending = new Map();
   const wire = transport(stream, (record) => {
+    // Reverse direction, never multiplexed onto Pi RPC stdout. One bounded
+    // chunk in flight; acknowledgements cannot satisfy a control request.
+    if (receiveEvidence && record?.type === "evidence" && record.version === 1 && nativeId(record.id)) {
+      const ack = { type: "evidence_ack", version: 1, id: record.id };
+      try { ack.data = receiveEvidence(record); }
+      catch (error) { ack.error = error.message === "browser_evidence_limit" ? error.message : "browser_evidence_failed"; }
+      wire.write(ack);
+      return;
+    }
     if (!responseShape(record) || !pending.has(record.id)) return wire.close();
     const entry = pending.get(record.id);
     pending.delete(record.id);
@@ -125,7 +136,14 @@ export function createBrowserClient(stream, { timeoutMs = BROWSER_REQUEST_TIMEOU
 
 export function serveBrowserChannel(stream, handler) {
   const pending = new Map();
+  let sending;
   const wire = transport(stream, (record) => {
+    if (sending && record?.type === "evidence_ack" && record.version === 1 && record.id === sending.id) {
+      if (record.error) sending.reject(safeError(record.error));
+      else sending.resolve(record.data);
+      sending = undefined;
+      return;
+    }
     if (!requestShape(record) || pending.has(record.id)) return wire.close();
     if (pending.size >= 4) {
       wire.write({ version: 1, type: "response", id: record.id, ok: false, error: { code: "browser_busy", message: MESSAGES.browser_busy } });
@@ -156,6 +174,8 @@ export function serveBrowserChannel(stream, handler) {
       wire.write({ version: 1, type: "response", id: record.id, ok: false, error: { code: safe.code, message: safe.message } });
     }).finally(() => { clearTimeout(workTimer); clearTimeout(timer); pending.delete(record.id); });
   }, () => {
+    sending?.reject(safeError("browser_evidence_failed"));
+    sending = undefined;
     for (const { controller, timer, workTimer } of pending.values()) {
       clearTimeout(workTimer);
       clearTimeout(timer);
@@ -163,5 +183,28 @@ export function serveBrowserChannel(stream, handler) {
     }
     pending.clear();
   });
-  return { close: wire.close };
+  return {
+    close: wire.close,
+    async evidence(binding, bytes, signal) {
+      if (wire.closed || sending || !bytes.length) throw safeError("browser_evidence_failed");
+      const timer = setTimeout(wire.close, 5000);
+      const step = 192 * 1024;
+      try {
+        let result;
+        for (let offset = 0; offset < bytes.length; offset += step) {
+          signal.throwIfAborted();
+          if (wire.closed) throw safeError("browser_evidence_failed");
+          const id = randomUUID();
+          result = await new Promise((resolve, reject) => {
+            sending = { id, resolve, reject };
+            wire.write({ ...(offset ? {} : binding), version: 1, type: "evidence", nativeSessionId: binding.nativeSessionId,
+              id, offset, size: bytes.length, data: bytes.toString("base64", offset, offset + step) });
+          });
+        }
+        signal.throwIfAborted();
+        if (!nativeId(result?.id) || result.version !== 1 || result.kind !== binding.kind || result.bytes !== bytes.length) throw safeError("browser_evidence_failed");
+        return result;
+      } finally { clearTimeout(timer); }
+    },
+  };
 }

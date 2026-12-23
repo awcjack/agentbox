@@ -5,8 +5,33 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
+import { setImmediate } from "node:timers/promises";
+import { createPublicCatalog } from "../public-catalog.mjs";
 
 const main = fileURLToPath(new URL("../main.mjs", import.meta.url));
+
+test("public catalog snapshots never block launch, coalesce refreshes and survive failure", async () => {
+  let calls = 0, now = 0, release;
+  const seed = Buffer.from("{}");
+  const catalog = createPublicCatalog(async () => async signal => {
+    assert.ok(signal instanceof AbortSignal);
+    calls++;
+    if (calls === 1) return new Promise(resolve => { release = resolve; });
+    throw new Error("unavailable");
+  }, () => now);
+  assert.equal(catalog.seed(), undefined);
+  await setImmediate();
+  assert.equal(catalog.seed(), undefined);
+  assert.equal(calls, 1);
+  release(seed);
+  await setImmediate();
+  assert.equal(catalog.seed(), seed);
+  now += 300_000;
+  assert.equal(catalog.seed(), seed);
+  await setImmediate();
+  assert.equal(catalog.seed(), seed);
+  assert.equal(calls, 2);
+});
 
 test("entrypoint persists a sanitized startup failure at the configured journal path", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "pi-rpc-main-"));

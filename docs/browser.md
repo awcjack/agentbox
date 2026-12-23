@@ -4,8 +4,10 @@ The opt-in `browser` tool is a direct managed Pi extension, available to wrapped
 CLI, RPC and delegated workflow sessions, independently of desktop/noVNC.
 Phase 2 adds a **Browser** pane in the RPC UI: bounded tab preview and
 explicit human takeover. Screenshots in chat remain ordinary native image blocks;
-MCP result/image conversion is unchanged. There are no download endpoints,
-public CDP sockets, WebSocket streams, or persistent browser profiles.
+MCP result/image conversion is unchanged. There are no public CDP sockets,
+WebSocket streams, or persistent browser profiles. Separate, default-off
+[verification evidence](browser-evidence.md) adds same-tab video and RPC-only
+retrieval for explicitly registered JPEGs and finalized WebM recordings.
 
 ## Configuration and rollout
 
@@ -528,7 +530,7 @@ alone do not make a healthy browser uncertain.
 Preview/control has a no-launch action policy; the pinned CLI is patched to apply
 `launch` policy to implicit startup and CDP reattachment too. See the precise
 [Phase 2 contract](browser-phase2-contract.md). Delegated-tab selection,
-streaming, downloads and persistent login remain out of scope.
+streaming, arbitrary file downloads and persistent login remain out of scope.
 
 ## Focused verification
 

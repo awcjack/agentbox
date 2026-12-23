@@ -43,7 +43,7 @@ try {
     assert(!/policy|allow list|config file|unknown|invalid value/i.test(response.error), `${args.join(" ")}: ${response.error}`)
     assert.match(response.error, /browser|executable|launch|chrome|ENOENT|No such file/i)
   }
-  for (const args of [["eval", "1+1"], ["cookies"], ["state", "save", join(session.root, "tmp", "state.json")], ["stream", "enable"]]) {
+  for (const args of [["eval", "1+1"], ["cookies"], ["state", "save", join(session.root, "tmp", "state.json")], ["stream", "enable"], ["record", "start", join(session.root, "tmp", "test.webm"), "--fps", "12"], ["record", "stop"]]) {
     const result = await invoke(args)
     assert.match(JSON.parse(result.stdout).error, /allow list|denied by policy/i, `${args[0]} must be denied`)
   }

@@ -526,9 +526,11 @@ serve different catalog snapshots for different Pi versions. Refreshing Pi 1.5.2
 does not make Astra 6.3 available; upgrade and redeploy the bundled executable.
 All published model types and metadata for `openai` and `openai-codex` are fetched
 and persisted in `~/.pi/agent/models-store.json`, independently of provider login.
-Pi revalidates stale catalogs at startup (four-hour TTL, conditional ETag requests);
-RPC **Refresh** and `pi update --models` bypass that TTL. Startup requests have a
-ten-second deadline. Failed requests retain cached data; `PI_OFFLINE` forbids
+Interactive Pi revalidates stale catalogs at startup (four-hour TTL, conditional
+ETag requests). Managed RPC starts from bundled and cached models and refreshes
+in the background. A missing saved/default OpenAI or Codex model or a CLI model
+pattern can still require a lookup before model selection (ten-second deadline).
+RPC **Refresh** and `pi update --models` bypass the TTL. Failed requests retain cached data; `PI_OFFLINE` forbids
 network access and uses cached metadata plus the bundled fallback. Without a
 successful fetch/cache, a newer model may not be available offline.
 The CLI and RPC UI share this catalog. Codex Work mirrors the live native Codex

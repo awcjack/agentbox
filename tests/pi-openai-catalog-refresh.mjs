@@ -1,6 +1,7 @@
 // Full published catalogs, not a pinned set of model IDs. All state and HTTP are
 // synthetic; no real credentials, model requests or external network are used.
 import assert from "node:assert/strict";
+import { loadPublicCatalog } from "../rpc-runtime/public-catalog.mjs";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -10,10 +11,11 @@ const root = process.argv[2];
 assert.ok(root, "usage: pi-openai-catalog-refresh.mjs <pi package directory>");
 const load = (path) => import(pathToFileURL(`${root}/${path}`));
 const directory = await mkdtemp(join(tmpdir(), "pi-public-catalogs-"));
-const savedEnv = { PI_CODING_AGENT_DIR: process.env.PI_CODING_AGENT_DIR, PI_OFFLINE: process.env.PI_OFFLINE };
+const savedEnv = { PI_AGENTBOX_RPC: process.env.PI_AGENTBOX_RPC, PI_CODING_AGENT_DIR: process.env.PI_CODING_AGENT_DIR, PI_OFFLINE: process.env.PI_OFFLINE };
 const originalFetch = globalThis.fetch;
 process.env.PI_CODING_AGENT_DIR = directory;
 delete process.env.PI_OFFLINE;
+delete process.env.PI_AGENTBOX_RPC;
 const extensions = [];
 try {
   const { builtinProviders, getBuiltinModelDataGeneratedAt } = await load("node_modules/@earendil-works/pi-ai/dist/providers/all.js");
@@ -71,6 +73,12 @@ try {
     assert.ok(alias, "work provider registered before initial model selection");
     return { loaded, alias };
   }
+  // A cold managed RPC must not wait for a public fetch, even without a seed.
+  process.env.PI_AGENTBOX_RPC = "1";
+  const cold = await bootstrap();
+  assert.ok(cold.alias.getModels().length > 0);
+  assert.equal(requests.length, 0);
+  delete process.env.PI_AGENTBOX_RPC;
   // No native login exists. Both complete catalogs must still be fetched and
   // persisted before selecting CLI/default/restored models.
   const { loaded, alias } = await bootstrap();
@@ -132,9 +140,25 @@ try {
   }
   mode = "ok";
   const beforeStale = requests.length;
+  process.env.PI_AGENTBOX_RPC = "1";
+  const seeded = await bootstrap();
+  assert.ok(seeded.alias.getModels().some(model => model.id === "unbundled-2-0"));
+  assert.equal(requests.length, beforeStale, "stale models are immediately usable in RPC");
+  delete process.env.PI_AGENTBOX_RPC;
   await bootstrap();
   assert.equal(requests.length, beforeStale + 2);
   for (const provider of providers) assert.ok((await store.read(provider)).checkedAt > 0);
+  // The supervisor does not reuse the CLI cache or auth; its fresh public
+  // snapshot is a Pi-compatible store and Pi's TTL avoids redundant fetches.
+  version = 3;
+  const publish = await loadPublicCatalog(root);
+  const beforePublish = requests.length;
+  const seed = JSON.parse(await publish(AbortSignal.timeout(2000)));
+  assert.deepEqual(Object.keys(seed), providers);
+  assert.deepEqual(seed["openai-codex"].models, models("openai-codex", 3));
+  assert.deepEqual((await store.read("openai-codex")).models, models("openai-codex", 2));
+  assert.deepEqual(JSON.parse(await publish(AbortSignal.timeout(2000))), seed);
+  assert.equal(requests.length, beforePublish + 2);
   mode = "unavailable";
   const failed = await registry.refresh({ providers, force: true, signal: AbortSignal.timeout(2_000) });
   assert.ok(failed.errors.size > 0 || failed.aborted);

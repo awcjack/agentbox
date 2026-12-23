@@ -99,6 +99,8 @@ in
     let
       testSource = pkgs.runCommand "pi-codex-accounts-test-source" { } ''
         mkdir -p $out/tests $out/extensions
+        mkdir -p $out/rpc-runtime
+        cp ${./rpc-runtime/public-catalog.mjs} $out/rpc-runtime/public-catalog.mjs
         cp ${./tests/pi-openai-catalog-refresh.mjs} $out/tests/pi-openai-catalog-refresh.mjs
         cp ${./tests/pi-codex-accounts.mjs} $out/tests/pi-codex-accounts.mjs
         cp ${./tests/pi-compaction.mjs} $out/tests/pi-compaction.mjs
@@ -225,6 +227,7 @@ in
         cp ${./tests/pi-browser-loader.mjs} $out/tests/pi-browser-loader.mjs
         cp ${./extensions/pi-browser.ts} $out/extensions/pi-browser.ts
         cp ${./extensions/browser-decisions.ts} $out/extensions/browser-decisions.ts
+        cp ${./extensions/browser-recording.mjs} $out/extensions/browser-recording.mjs
         cp ${./rpc-runtime/browser-channel.mjs} $out/extensions/browser-channel.mjs
       '';
     in
@@ -245,6 +248,7 @@ in
         cp ${./tests/pi-browser-native.ts} tests/pi-browser-native.ts
         cp ${./extensions/pi-browser.ts} extensions/pi-browser.ts
         cp ${./extensions/browser-decisions.ts} extensions/browser-decisions.ts
+        cp ${./extensions/browser-recording.mjs} extensions/browser-recording.mjs
         cp ${./rpc-runtime/browser-channel.mjs} extensions/browser-channel.mjs
         export HOME=$TMPDIR PI_OFFLINE=1
         node --experimental-strip-types tests/pi-browser-native.ts ${agent-browser}/bin/agent-browser
@@ -335,10 +339,12 @@ in
         cp ${./rpc-runtime/runtime.mjs} $out/runtime.mjs
         cp ${./rpc-runtime/project-mcp.mjs} $out/project-mcp.mjs
         cp ${./rpc-runtime/main.mjs} $out/main.mjs
+        cp ${./rpc-runtime/public-catalog.mjs} $out/public-catalog.mjs
         cp ${./rpc-runtime/diagnostics.mjs} $out/diagnostics.mjs
         cp ${./rpc-runtime/sandbox.mjs} $out/sandbox.mjs
         cp ${./rpc-runtime/nix-builds.mjs} $out/nix-builds.mjs
         cp ${./rpc-runtime/browser-channel.mjs} $out/browser-channel.mjs
+        cp ${./rpc-runtime/browser-evidence.mjs} $out/browser-evidence.mjs
         cp ${./rpc-runtime/defaults-store.mjs} $out/defaults-store.mjs
         cp ${./rpc-runtime/defaults-channel.mjs} $out/defaults-channel.mjs
         cp ${./rpc-runtime/defaults-authority.mjs} $out/defaults-authority.mjs

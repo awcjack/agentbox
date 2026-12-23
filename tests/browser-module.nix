@@ -80,6 +80,7 @@ let
     allowedDomains = [ ];
     maxOutputChars = 16000;
     commandTimeoutMs = 30000;
+    evidence = false;
     idleTimeoutMs = 1800000;
   };
   customBrowser = {
@@ -98,6 +99,7 @@ let
     ];
     maxOutputChars = 50000;
     commandTimeoutMs = 120000;
+    evidence = true;
     idleTimeoutMs = 3600000;
   };
   checksFor =
@@ -180,6 +182,7 @@ let
               "browser:read"
               "browser:control"
               "browser:settings"
+              "browser:evidence"
             ];
           }
         ];
@@ -328,6 +331,7 @@ let
           "browser:read"
           "browser:control"
           "browser:settings"
+          "browser:evidence"
         ];
       runtimeOtherFields =
         (runtime custom).version == 1

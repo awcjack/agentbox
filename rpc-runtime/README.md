@@ -998,6 +998,21 @@ consecutive processes fail to remain up for 60 seconds, and keeps only the last
 1 MiB of its log by default. Session stderr and event replay are independently
 bounded by API limits.
 
+### Cold starts and resumes
+
+New sessions and resumes of stopped sessions start a fresh Pi process. The image
+precompiles managed extensions with Pi's loader; each sandbox gets a private copy
+of that cache, never another project's executable cache. Online sandboxes can also
+start with the supervisor's last public OpenAI/Codex catalog snapshot. The first
+launch triggers a background fetch without waiting for it. Pi handles revalidation
+and TTL. Only unauthenticated public metadata is shared, not the host's model
+store or any child writes. The snapshot is lost on supervisor restart. Offline
+profiles neither initiate this fetch nor receive the snapshot.
+
+Pi uses bundled, configured and cached models first. A missing selection may still
+require a network lookup before startup so resuming does not silently switch
+accounts. Explicit model **Refresh** remains available after launch.
+
 ### Persistent lifecycle diagnostics
 
 The runtime entrypoint also writes sanitized JSONL to
@@ -1009,6 +1024,10 @@ retaining at most **1 MiB per file / 2 MiB total**, with files mode `0600` and
 new parent directories mode `0700`. Keep this directory on persistent storage
 if diagnostics must survive container replacement. Do not share the same file
 between concurrent runtime processes.
+
+`session_first_output.startupMs` measures time from supervisor child setup to
+Pi's first protocol record, including sandbox and extension initialization. It
+does not measure browser rendering or guarantee that transcript sync is complete.
 
 Records contain timestamps, runtime/native session IDs, lifecycle event names,
 retry attempt/budget/delay, success/abort flags, process exit code/signal, and
@@ -1185,13 +1204,21 @@ rejected, including a second identity check after asynchronous storage.
 Limits: 5 MiB decoded per file, the smaller of `maxBodyBytes` and 7 MiB for JSON,
 and 50 MiB / 100 files per runtime session (including concurrent reservations).
 Smaller configured body limits also constrain uploads. Each file has a fresh
-server-generated private `pi-upload-*` directory in the runtime's OS temporary
-directory (0700), with an exclusively created `file` (0600). No upload download,
-list, overwrite, or delete API is exposed. Files live in the same environment as
-Pi. API session isolation is **not an OS sandbox**: Pi processes running as the
-same Unix user can access one another's files if they discover their paths, just
-as they can access other shared filesystem state. Tokens retain the wrapper's
-existing scope model, not per-user session ownership.
+server-generated private `pi-upload-*` directory (0700), with an exclusively
+created `file` (0600). No upload download, list, overwrite, or delete API is
+exposed. Tokens retain the wrapper's existing scope model, not per-user session
+ownership.
+
+With the filesystem sandbox enabled, Pi has a private `/tmp`. At launch the
+supervisor binds a private `pi-uploads-<scope>` directory from its OS temporary
+directory read-only at the same absolute path inside Pi. Only that directory is
+shared, so subsequent uploads are visible without exposing the rest of the
+supervisor's `/tmp`. The scope includes the profile, session directory and native
+conversation ID. Resuming the same conversation reuses its directory; forks,
+reverts and moves to another profile do not inherit the mount. Reattach files
+in those conversations or if a prompt references an old, unmounted `/tmp` path.
+Without sandboxing, uploads go directly under the runtime's OS temporary
+directory and other processes running as the same Unix user can access them.
 
 Removing an unsent file prevents its upload. Failed sends keep the draft and
 reuse completed uploads in that native conversation; switching conversations
@@ -1200,6 +1227,7 @@ Successful uploads (including abandoned drafts or ambiguous network failures)
 are retained so sent references and resumed history remain usable until the OS
 or administrator removes them. They are not deleted on session end or runtime
 shutdown. Temporary storage may be ephemeral; archive important files elsewhere.
-Administrators should budget/clean `pi-upload-*` storage: quotas are per runtime
-session, not durable global/user disk quotas, and reset on session replacement
+Administrators should budget for `pi-uploads-*` and `pi-upload-*` storage and
+avoid removing mounted directories while sessions are running. Quotas are per
+runtime session, not durable global/user disk quotas, and reset on replacement
 or runtime restart. Only trusted authenticated writers should have access.

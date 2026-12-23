@@ -246,6 +246,7 @@ async function fixture(t, customConfig = config(), options = {}) {
   const spawn = (file, args, spawnOptions) => {
     const child = new FakeChild(spawnOptions.stdio[3] === "pipe");
     if (spawnOptions.stdio[4] === "pipe") child.stdio[4] = new PassThrough();
+    if (spawnOptions.stdio[7] === "pipe") child.stdio[7] = new PassThrough();
     if (spawnOptions.stdio[5] === "pipe") [child.stdio[5], child.postPeer] = browserDuplexPair();
     if (spawnOptions.stdio[6] === "pipe") [child.stdio[6], child.defaultsPeer] = browserDuplexPair();
     if (child.browserPeer && options.browserHandler) serveBrowserChannel(child.browserPeer, options.browserHandler);
@@ -264,6 +265,7 @@ async function fixture(t, customConfig = config(), options = {}) {
     signalProcessGroup: options.signalProcessGroup,
     diagnostics: options.diagnostics,
     defaultsStore: options.defaultsStore,
+    publicCatalog: options.publicCatalog,
     browserSettingsPath: options.browserSettingsPath,
     projectMcpSettingsDir: options.projectMcpSettingsDir,
   });
@@ -275,6 +277,30 @@ async function fixture(t, customConfig = config(), options = {}) {
   });
   return { runtime, children, spawns, baseUrl, postRoot };
 }
+
+test("online sandboxes receive a private public catalog snapshot via bwrap, offline profiles never fetch", { skip: process.platform !== "linux" }, async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "pi-public-seed-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const cwd = join(root, "project");
+  await mkdir(cwd);
+  const profiles = {
+    default: { cwd, sessionDir: join(root, "sessions") },
+    offline: { cwd, sessionDir: join(root, "offline"), args: ["--offline"] },
+    env: { cwd, sessionDir: join(root, "env"), env: { PI_OFFLINE: "1" } },
+  };
+  let reads = 0;
+  const seed = Buffer.from('{"openai":{"models":[]}}');
+  const f = await fixture(t, config({ profiles, sandbox: { enable: true, executable: "/bin/bwrap" } }), {
+    realpath: sandboxRealpath, publicCatalog: { seed() { reads++; return seed; } },
+  });
+  for (const profile of Object.keys(profiles)) await createSession(f.baseUrl, { profile });
+  assert.equal(reads, 1);
+  const args = f.spawns[0].args, index = args.indexOf("--file");
+  assert.deepEqual(args.slice(index, index + 3), ["--file", "7", "/run/pi-seed/models-store.json"]);
+  assert.deepEqual(f.children[0].stdio[7].read(), seed);
+  assert.ok(f.children[0].stdio[7].writableEnded);
+  for (const spawn of f.spawns.slice(1)) assert.equal(spawn.options.stdio.length, 7);
+});
 
 test("live profile discovery adds projects without restarting sessions and respects exclusions", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "pi-live-profiles-"));
@@ -579,9 +605,10 @@ test("disconnected provider failures and retries are journaled without payloads 
   assert.equal(text.includes("toolCall"), false);
   const rows = text.trim().split("\n").map(JSON.parse);
   assert.ok(rows.every((row) => row.sessionId === id && row.nativeSessionId === id));
-  assert.deepEqual(rows.map((row) => row.event), ["session_started", "agent_start", "assistant_error", "agent_end",
+  assert.deepEqual(rows.map((row) => row.event), ["session_started", "session_first_output", "agent_start", "assistant_error", "agent_end",
     "auto_retry_start", "auto_retry_start", "auto_retry_start", "auto_retry_end", "agent_settled", "command_requested", "stop_requested", "child_exit"]);
-  assert.equal(rows[2].websocketCode, 1012);
+  assert.ok(Number.isSafeInteger(rows[1].startupMs) && rows[1].startupMs >= 0);
+  assert.equal(rows[3].websocketCode, 1012);
   assert.deepEqual(rows.filter((row) => row.event === "auto_retry_start").map((row) => row.attempt), [1, 2, 3]);
   assert.equal(rows.find((row) => row.event === "command_requested").enabled, false);
   assert.equal(rows.find((row) => row.event === "stop_requested").reason, "runtime_shutdown");
@@ -1685,6 +1712,7 @@ test("session creation uses an isolated environment and exact profile-owned resu
   ]);
   assert.equal(spawns[0].options.cwd, "/workspace");
   assert.deepEqual(spawns[0].options.env, {
+    PI_AGENTBOX_RPC: "1",
     HOME: "/home/agent",
     XDG_CONFIG_HOME: "/home/agent/.config",
     XDG_CACHE_HOME: "/home/agent/.cache",
@@ -2407,6 +2435,60 @@ test("uploads enforce auth, identity, profile, bounds and generated private path
   owned.profile.allowedCommands.delete("prompt");
   assert.equal((await request(baseUrl, endpoint, options)).response.status, 403);
   assert.equal((await fetch(`${baseUrl}/attachments.mjs`)).status, 200);
+});
+
+test("sandbox uploads land in a private read-only mount reused only on resume", { skip: process.platform !== "linux" }, async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "pi-sandbox-uploads-"));
+  const previous = process.env.TMPDIR;
+  process.env.TMPDIR = root;
+  t.after(async () => {
+    if (previous === undefined) delete process.env.TMPDIR;
+    else process.env.TMPDIR = previous;
+    await rm(root, { recursive: true, force: true });
+  });
+  const cwd = join(root, "project"), sessionDir = join(root, "history");
+  await mkdir(cwd);
+  const settings = config({ profiles: { default: { cwd, sessionDir } }, sandbox: { enable: true, executable: "/bin/bwrap" } });
+  const { baseUrl, spawns, children } = await fixture(t, settings, { realpath: sandboxRealpath });
+  const id = await createSession(baseUrl);
+  await createSession(baseUrl);
+  const upload = (nativeId = id) => request(baseUrl, `/v1/sessions/${id}/uploads`, {
+    method: "POST", headers: { "X-Pi-Session-Id": nativeId }, body: { profile: "default", data: "AP9BQgo=" },
+  });
+  const result = await upload();
+  assert.equal(result.response.status, 201);
+  const { path } = result.body;
+  const mount = join(path, "../..");
+  assert.equal(join(mount, ".."), root);
+  assert.equal((await stat(mount)).mode & 0o777, 0o700);
+  assert.deepEqual(await readFile(path), Buffer.from("AP9BQgo=", "base64"));
+  const hasMount = ({ args }) => args.some((arg, i) => arg === "--ro-bind" && args[i + 1] === mount && args[i + 2] === mount);
+  assert.ok(hasMount(spawns[0]));
+  assert.ok(!spawns[1].args.includes(mount));
+  assert.ok(!spawns[0].args.includes(root), "never bind the supervisor's temp directory");
+  assert.equal(join((await upload()).body.path, "../.."), mount);
+
+  // A recreated host directory isn't the one bound into an already running child.
+  const moved = `${mount}-moved`;
+  await rename(mount, moved);
+  await mkdir(mount, { mode: 0o700 });
+  assert.equal((await upload()).response.status, 503);
+  await rm(mount, { recursive: true });
+  await rename(moved, mount);
+  // Even with a matching header, child-reported state cannot retarget a mount.
+  children[0].output({ type: "response", command: "get_state", success: true, data: { sessionId: RESUME_ID } });
+  assert.equal((await upload(RESUME_ID)).response.status, 409);
+  children[0].kill("SIGTERM");
+  await writeFile(join(sessionDir, `${id}.jsonl`), JSON.stringify({ type: "session", id, cwd }) + "\n");
+  await createSession(baseUrl, { profile: "default", resume: id });
+  assert.ok(hasMount(spawns[2]));
+
+  children[2].kill("SIGTERM");
+  await rename(mount, moved);
+  await symlink(moved, mount);
+  const rejected = await request(baseUrl, "/v1/sessions", { method: "POST", body: { profile: "default", resume: id } });
+  assert.equal(rejected.body.error.code, "spawn_failed");
+  assert.equal(spawns.length, 3);
 });
 
 test("uploads reject read-only credentials", async (t) => {

@@ -655,12 +655,14 @@ try {
 // Browser ownership comes only from the live managed extension, not shell env.
 const previousBrowserRoot = process.env.PI_BROWSER_ROOT
 const previousBrowserRpcFd = process.env.PI_BROWSER_RPC_FD
+const previousEvidence = process.env.PI_RPC_BROWSER_EVIDENCE
 const previousPostFd = process.env.PI_POST_BROKER_FD
 const previousPostSocket = process.env.PI_POST_BROKER_SOCKET
 process.env.PI_POST_BROKER_FD = "5"
 process.env.PI_POST_BROKER_SOCKET = "/tmp/fixture-scoped-post.sock"
 process.env.PI_BROWSER_ROOT = "/tmp/stale-unrelated-browser"
 process.env.PI_BROWSER_RPC_FD = "3"
+process.env.PI_RPC_BROWSER_EVIDENCE = "parent-only"
 try {
   const delegated = harness({ readFile: async () => config, spawn: successfulSpawn,
     getPiInvocation: (args: string[]) => ({ command: "/exact/pi", args }) })
@@ -681,6 +683,7 @@ try {
   assert.deepEqual(cleanedTasks, [result.details.results[0].taskId])
   assert.equal(spawnCalls.at(-1)!.options.env.UNTRUSTED_EXTRA, undefined)
   assert.equal(spawnCalls.at(-1)!.options.env.PI_BROWSER_RPC_FD, undefined)
+  assert.equal(spawnCalls.at(-1)!.options.env.PI_RPC_BROWSER_EVIDENCE, undefined)
   root = "/tmp/agentbox-browser-new"
   await invoke({ role: "scout", prompt: "resumed child in current runtime", resume: result.details.results[0].taskId })
   assert.equal(spawnCalls.at(-1)!.options.env.PI_BROWSER_ROOT, root)
@@ -693,6 +696,8 @@ try {
 } finally {
   if (previousBrowserRoot === undefined) delete process.env.PI_BROWSER_ROOT
   else process.env.PI_BROWSER_ROOT = previousBrowserRoot
+  if (previousEvidence === undefined) delete process.env.PI_RPC_BROWSER_EVIDENCE
+  else process.env.PI_RPC_BROWSER_EVIDENCE = previousEvidence
   if (previousBrowserRpcFd === undefined) delete process.env.PI_BROWSER_RPC_FD
   else process.env.PI_BROWSER_RPC_FD = previousBrowserRpcFd
   if (previousPostFd === undefined) delete process.env.PI_POST_BROKER_FD

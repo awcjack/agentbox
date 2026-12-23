@@ -479,6 +479,20 @@ test("DOM adapter renders page labels as text only and clears in-memory images/d
   mounted.dispose(); assert.equal(root.children.length, 0); assert.equal(image.src, ""); assert.equal(text.value, "");
 });
 
+test("recording indicator follows the family status and clears after discard", async () => {
+  const doc = { createElement: tag => new FakeElement(tag, doc) }, root = new FakeElement("div", doc);
+  const status = { recording: "demo" }, f = fixture({ status });
+  const mounted = mountBrowserPanel(root, { sessionId: "session/old", nativeSessionId: "native-old", request: f.request, ...f.time });
+  await flush();
+  const all = el => [el, ...el.children.flatMap(all)];
+  const notice = all(root).find(el => el.textContent?.includes("Recording demo"));
+  assert.ok(notice);
+  status.recording = null;
+  await f.time.tick(1000);
+  assert.doesNotMatch(notice.textContent, /Recording/);
+  mounted.dispose();
+});
+
 test("tab bar follows frame discovery, switches under control and clears same-looking page drafts", async () => {
   const doc = { createElement: (tag) => new FakeElement(tag, doc) }, root = new FakeElement("div", doc);
   const tabs = [{ tabId: "t1", title: "Original", active: true }];
