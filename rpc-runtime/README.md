@@ -998,6 +998,21 @@ consecutive processes fail to remain up for 60 seconds, and keeps only the last
 1 MiB of its log by default. Session stderr and event replay are independently
 bounded by API limits.
 
+### Cold starts and resumes
+
+New sessions and resumes of stopped sessions start a fresh Pi process. The image
+precompiles managed extensions with Pi's loader; each sandbox gets a private copy
+of that cache, never another project's executable cache. Online sandboxes can also
+start with the supervisor's last public OpenAI/Codex catalog snapshot. The first
+launch triggers a background fetch without waiting for it. Pi handles revalidation
+and TTL. Only unauthenticated public metadata is shared, not the host's model
+store or any child writes. The snapshot is lost on supervisor restart. Offline
+profiles neither initiate this fetch nor receive the snapshot.
+
+Pi uses bundled, configured and cached models first. A missing selection may still
+require a network lookup before startup so resuming does not silently switch
+accounts. Explicit model **Refresh** remains available after launch.
+
 ### Persistent lifecycle diagnostics
 
 The runtime entrypoint also writes sanitized JSONL to
@@ -1009,6 +1024,10 @@ retaining at most **1 MiB per file / 2 MiB total**, with files mode `0600` and
 new parent directories mode `0700`. Keep this directory on persistent storage
 if diagnostics must survive container replacement. Do not share the same file
 between concurrent runtime processes.
+
+`session_first_output.startupMs` measures time from supervisor child setup to
+Pi's first protocol record, including sandbox and extension initialization. It
+does not measure browser rendering or guarantee that transcript sync is complete.
 
 Records contain timestamps, runtime/native session IDs, lifecycle event names,
 retry attempt/budget/delay, success/abort flags, process exit code/signal, and
