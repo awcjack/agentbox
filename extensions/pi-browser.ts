@@ -76,7 +76,7 @@ export interface BrowserConfig {
   commandTimeoutMs: number
   idleTimeoutMs: number
   decisions?: DecisionsConfig
-  evidence?: boolean
+  recording?: boolean
 }
 type Authorize = (request: BrowserRequest, signal: AbortSignal) => Promise<boolean>
 interface BoundDecisionObservation extends DecisionObservation {
@@ -119,7 +119,7 @@ export function parseBrowserConfig(value: unknown): BrowserConfig {
     if (!Number.isInteger(b[key]) || b[key] < min || b[key] > max) throw new Error(`Invalid browser ${key}`)
   }
   return { enable: true, delegation: b.delegation, allowedDomains: [...b.allowedDomains], maxOutputChars: b.maxOutputChars, commandTimeoutMs: b.commandTimeoutMs, idleTimeoutMs: b.idleTimeoutMs,
-    ...(b.evidence === true ? { evidence: true } : {}),
+    ...(b.recording === true ? { recording: true } : {}),
     ...(b.decisions !== undefined ? { decisions: parseDecisionsConfig(b.decisions) } : {}) }
 }
 
@@ -1368,13 +1368,13 @@ export function createPiBrowserExtension(deps: { env?: NodeJS.ProcessEnv; readCo
         }
         const next = new BrowserSession(config, ctx.sessionManager.getSessionId(), env.PI_BROWSER_EXECUTABLE ?? "", env.PI_BROWSER_CHROMIUM ?? "", deps.runner, deps.lock)
         const file = env.PI_BROWSER_FFMPEG, relay = env.PI_BROWSER_RELAY
-        if (config.evidence && bridgeLive && bridge && env.PI_WORKFLOW_CHILD !== "1" && env.PI_RPC_BROWSER_EVIDENCE === next.nativeSessionId
+        if (config.recording && bridgeLive && bridge && env.PI_WORKFLOW_CHILD !== "1" && env.PI_RPC_BROWSER_EVIDENCE === next.nativeSessionId
           && file && isAbsolute(file) && relay && isAbsolute(relay)
           && await Promise.all([file, relay].map(path => fs.access(path, constants.X_OK))).then(() => true, () => false)) {
           next.evidence = { file, relay, publish: bridge.evidence, valid: async () => {
             try {
               const current = parseBrowserConfig(await readConfig())
-              return current.evidence === true && current.delegation === config.delegation && JSON.stringify(current.allowedDomains) === JSON.stringify(config.allowedDomains)
+              return current.recording === true && current.delegation === config.delegation && JSON.stringify(current.allowedDomains) === JSON.stringify(config.allowedDomains)
                 && bridgeLive && session?.primary === next && nativeId?.() === next.nativeSessionId
             } catch { return false }
           } }

@@ -269,7 +269,7 @@ in
           description = "Browser command timeout in milliseconds.";
         };
 
-        evidence = lib.mkEnableOption "temporary browser evidence in explicitly requested fresh RPC verification sessions";
+        recording = lib.mkEnableOption "same-tab video and explicit screenshot evidence in opt-in RPC verification sessions";
 
         idleTimeoutMs = lib.mkOption {
           type = lib.types.addCheck lib.types.int (ms: ms == 0 || (ms >= 10000 && ms <= 3600000));

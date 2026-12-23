@@ -272,7 +272,7 @@ let
           inherit (cfg.settings.browser)
             enable
             decisions
-            evidence
+            recording
             delegation
             allowedDomains
             maxOutputChars

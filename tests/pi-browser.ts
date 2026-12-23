@@ -227,6 +227,10 @@ test("fixture-only runner preserves stdout, timeouts, cancellation and response 
 test("managed config is disabled by default and rejects malformed enable/configuration", () => {
   for (const raw of [undefined, {}, { browser: { enable: false, delegation: "wrong" } }]) assert.equal(parseBrowserConfig(raw).enable, false)
   assert.deepEqual(parseBrowserConfig({ browser: config() }), config())
+  assert.equal(parseBrowserConfig({ browser: config({ recording: true }) }).recording, true)
+  for (const recording of [undefined, false, "true", 1]) {
+    assert.equal(parseBrowserConfig({ browser: { ...config(), evidence: true, recording } }).recording, undefined)
+  }
   for (const browser of [null, {}, { ...config(), enable: "true" }, { ...config(), delegation: "raw" },
     { ...config(), allowedDomains: ["https://example.com"] }, { ...config(), allowedDomains: ["example.com --cdp x"] },
     { ...config(), allowedDomains: Array(129).fill("example.com") }]) assert.throws(() => parseBrowserConfig({ browser }))
@@ -260,8 +264,8 @@ test("encoder failure closes the one-shot socket and never accepts broken media"
 })
 
 test("recording and evidence are explicit, unavailable without verification and denied to delegates", async t => {
-  const { session, fake } = await setup(t, { evidence: true })
-  const child = await setup(t, { evidence: true }, fake, "child", session.root)
+  const { session, fake } = await setup(t, { recording: true })
+  const child = await setup(t, { recording: true }, fake, "child", session.root)
   for (const agent of [session, child.session]) {
     for (const action of ["record_start", "record_stop", "record_discard", "screenshot"] as const) {
       await assert.rejects(agent.execute({ action, ...(action === "screenshot" ? { evidence: true } : {}) }), { code: "browser_evidence_unsupported" })
@@ -281,7 +285,7 @@ test("recording and evidence are explicit, unavailable without verification and 
 
 test("evidence never enables with just a configured runtime, a wrong native ID or missing bridge", async t => {
   for (const env of [{}, { PI_RPC_BROWSER_EVIDENCE: "native-one" }, { PI_RPC_BROWSER_EVIDENCE: "wrong", PI_BROWSER_RPC_FD: "3" }]) {
-    const h = harness(fakeBrowser(), async () => ({ browser: config({ evidence: true }) }), { ...env, PI_BROWSER_FFMPEG: process.execPath, PI_BROWSER_RELAY: process.execPath }, new PassThrough())
+    const h = harness(fakeBrowser(), async () => ({ browser: config({ recording: true }) }), { ...env, PI_BROWSER_FFMPEG: process.execPath, PI_BROWSER_RELAY: process.execPath }, new PassThrough())
     t.after(h.stop); await h.start()
     await assert.rejects(h.execute({ action: "record_start" }), { code: "browser_evidence_unsupported" })
     assert.equal((await h.execute({ action: "status" })).details.browser.capabilities.evidence, undefined)

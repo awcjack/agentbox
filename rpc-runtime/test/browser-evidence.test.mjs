@@ -13,7 +13,7 @@ async function fixture(t, enabled = true) {
   const tokens = ["owner", "other", "unscoped"].map((name, index) => ({
     sha256: createHash("sha256").update(name).digest("hex"), scopes: index === 2 ? ["sessions:read", "sessions:create"] : ["*"],
   }));
-  const runtime = createRuntime({ browser: { enable: true, evidence: enabled }, piRpcApi: {
+  const runtime = createRuntime({ browser: { enable: true, recording: enabled }, piRpcApi: {
     host: "127.0.0.1", port: 0, executable: "/bin/pi", auth: { tokens },
     profiles: { default: { cwd: "/workspace", env: { PI_RPC_BROWSER_EVIDENCE: "spoof" } } }, limits: { shutdownGraceMs: 10, killGraceMs: 10 },
   } }, {

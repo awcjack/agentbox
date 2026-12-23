@@ -26,7 +26,7 @@ const site = createServer((_req, res) => {
 })
 site.listen(0, "127.0.0.1"); await once(site, "listening")
 const token = randomUUID(), headers = { Authorization: `Bearer ${token}`, "Content-Type": "application/json" }
-const config = { browser: { enable: true, evidence: true, delegation: shared ? "tabs" : "isolated", allowedDomains: shared ? [] : ["127.0.0.1"], maxOutputChars: 16000, commandTimeoutMs: 30000, idleTimeoutMs: 1800000 },
+const config = { browser: { enable: true, recording: true, delegation: shared ? "tabs" : "isolated", allowedDomains: shared ? [] : ["127.0.0.1"], maxOutputChars: 16000, commandTimeoutMs: 30000, idleTimeoutMs: 1800000 },
   piRpcApi: { host: "127.0.0.1", port: 0, executable: "/bin/pi", auth: { tokens: [{ sha256: createHash("sha256").update(token).digest("hex"), scopes: ["*"] }] },
     profiles: { default: { cwd: process.cwd() } }, limits: { shutdownGraceMs: 10, killGraceMs: 10 } } }
 const [client, server] = duplexPair()
@@ -107,7 +107,7 @@ try {
   await run("close")
   await run("open", { url: `http://127.0.0.1:${(site.address() as any).port}/` })
   await run("snapshot"); await run("record_start")
-  config.browser.evidence = false
+  config.browser.recording = false
   await assert.rejects(run("record_stop"), { code: "browser_evidence_unsupported" })
   await run("close"); await hooks.get("agent_end")()
   child.stdout.write('{"type":"agent_settled"}\n')

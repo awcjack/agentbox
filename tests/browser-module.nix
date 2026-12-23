@@ -80,7 +80,7 @@ let
     allowedDomains = [ ];
     maxOutputChars = 16000;
     commandTimeoutMs = 30000;
-    evidence = false;
+    recording = false;
     idleTimeoutMs = 1800000;
   };
   customBrowser = {
@@ -99,7 +99,7 @@ let
     ];
     maxOutputChars = 50000;
     commandTimeoutMs = 120000;
-    evidence = true;
+    recording = true;
     idleTimeoutMs = 3600000;
   };
   checksFor =

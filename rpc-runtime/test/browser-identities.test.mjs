@@ -15,7 +15,7 @@ function result(native, identity, operation) {
   return { ...binding, accepted: true, leaseId: "lease-one", expiresAt: 30000 };
 }
 async function fixture(t, handler, evidence = false) {
-  const runtime = createRuntime({ browser: { enable: evidence, evidence }, piRpcApi: {
+  const runtime = createRuntime({ browser: { enable: evidence, recording: evidence }, piRpcApi: {
     host: "127.0.0.1", port: 0, executable: "/bin/pi", allowedOrigins: ["https://client.example"],
     auth: { tokens: [{ sha256: createHash("sha256").update(token).digest("hex"), scopes: ["*"] }] },
     profiles: { default: { cwd: "/workspace" } }, limits: { shutdownGraceMs: 10, killGraceMs: 10 },

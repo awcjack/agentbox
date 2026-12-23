@@ -30,6 +30,14 @@ test("RPC tolerates extension-owned browser config and grants the bridge only on
   });
 });
 
+test("only browser.enable and browser.recording together opt in to verification capture", () => {
+  const enabled = browser => normalizeConfig({ ...config(), browser }).recordingEnabled;
+  assert.equal(enabled({ enable: true, recording: true }), true);
+  assert.equal(enabled({ enable: false, recording: true }), false);
+  assert.equal(enabled({ enable: true, evidence: true }), false);
+  assert.equal(enabled({ enable: true, recording: "true" }), false);
+});
+
 test("Decisions key stays out of RPC child environment without an explicit profile reference", () => {
   const base = { ...config(), browser: { enable: true, decisions: { enable: true, apiKeyEnv: "OPENAI_API_KEY" } } };
   const environment = { OPENAI_API_KEY: "synthetic-decisions-test-key" };

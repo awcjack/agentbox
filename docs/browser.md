@@ -16,6 +16,7 @@ Configure the consuming NixOS/nix-darwin Agentbox module, for example:
 ```nix
 services.agentbox.settings.browser = {
   enable = true;
+  recording = false; # permit capture only in explicitly opted-in verification sessions
   delegation = "tabs"; # or "isolated"
   allowedDomains = [ ]; # e.g. [ "example.com" "*.example.com" ]
   maxOutputChars = 16000;
@@ -28,6 +29,7 @@ services.agentbox.settings.browser = {
 | Setting | Default | Meaning |
 | --- | --- | --- |
 | `enable` | `false` | Enable managed browser tools and browser-capable image integration. |
+| `recording` | `false` | Permit [same-tab recording and explicit JPEG evidence](browser-evidence.md) for authorized RPC verification sessions. This does not start a recording. |
 | `delegation` | `"tabs"` | Cooperative delegated tabs, or separate browsers with `"isolated"`. |
 | `allowedDomains` | `[]` | Empty permits all domains; otherwise hostname patterns, optionally prefixed `*.` (at most 128, each at most 253 characters). Not a replacement for container network policy. |
 | `maxOutputChars` | `16000` | Text output bound, range 1000–50000; truncation is marked. |

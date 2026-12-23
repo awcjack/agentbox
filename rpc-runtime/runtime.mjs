@@ -733,7 +733,7 @@ export function normalizeConfig(runtimeConfig, environment = process.env, depend
     executable,
     sandbox,
     browserEnabled: root.browser?.enable === true,
-    evidenceEnabled: root.browser?.enable === true && root.browser.evidence === true,
+    recordingEnabled: root.browser?.enable === true && root.browser.recording === true,
     managedBrowserIdleTimeoutMs: validBrowserIdleTimeout(root.browser?.idleTimeoutMs) ? root.browser.idleTimeoutMs : 1_800_000,
     tokens,
     profiles,
@@ -980,7 +980,7 @@ class Session extends EventEmitter {
 
     this.browserChannel = browserRpcFd === 3 && this.child.stdio?.[3]
       ? createBrowserClient(this.child.stdio[3], { receiveEvidence: evidence && (record => {
-        if (this.stopping || this.exit || this.nativeSessionId !== id || !config.evidenceEnabled) throw new Error();
+        if (this.stopping || this.exit || this.nativeSessionId !== id || !config.recordingEnabled) throw new Error();
         return evidence.receive(record);
       }) }) : null;
     this.browserPending = 0;
@@ -2072,7 +2072,7 @@ export function createRuntime(runtimeConfig, dependencies = {}) {
         if (body.verificationEvidence !== undefined) {
           if (body.verificationEvidence !== true || body.resume !== undefined) throw new HttpError(400, "invalid_session", "verificationEvidence requires a fresh session and true");
           evidenceOwner = authenticate(request, config, "browser:evidence");
-          if (!config.evidenceEnabled) throw new HttpError(409, "browser_evidence_unsupported", "Verification evidence is disabled");
+          if (!config.recordingEnabled) throw new HttpError(409, "browser_evidence_unsupported", "Browser recording is disabled");
         }
         if (body.profile !== undefined && (typeof body.profile !== "string" || !config.profiles.has(body.profile))) throw new HttpError(400, "invalid_profile", "a configured profile is required");
         if (body.profile === undefined && body.cwd === undefined) body.profile = config.profiles.has("default") ? "default" : config.profiles.keys().next().value;
@@ -2177,7 +2177,7 @@ export function createRuntime(runtimeConfig, dependencies = {}) {
         authenticate(request, config, "sessions:read");
         if (!["GET", "DELETE"].includes(request.method)) throw new HttpError(405, "method_not_allowed", "Use GET or DELETE");
         const store = session?.evidence;
-        const item = config.evidenceEnabled && store?.owner === principal && session.id === session.nativeSessionId
+        const item = config.recordingEnabled && store?.owner === principal && session.id === session.nativeSessionId
           && !session.stopping && store.get(action.slice("artifacts/".length));
         if (!item) throw new HttpError(404, "artifact_not_found", "Evidence unavailable");
         response.setHeader("Cache-Control", "no-store");
