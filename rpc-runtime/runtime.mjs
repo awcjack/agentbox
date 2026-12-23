@@ -1,6 +1,6 @@
 import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
 import { EventEmitter } from "node:events";
-import { closeSync, constants, fstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync } from "node:fs";
+import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync } from "node:fs";
 import { mkdir, mkdtemp, writeFile, rename, rm, stat, open, opendir, realpath } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -853,6 +853,34 @@ function safeWrite(stream, object) {
   stream.write(`${data}\n`);
 }
 
+// Pi has a private /tmp. Bind only this conversation's inbox, not the
+// supervisor's temp directory. Use the launch identity (never child-reported
+// get_state data) so resuming the same history can see earlier uploads.
+function sandboxUploads(profileName, sessionDir, nativeId) {
+  const scope = createHash("sha256").update(JSON.stringify([profileName, sessionDir, nativeId.toLowerCase()])).digest("hex");
+  const path = join(realpathSync(tmpdir()), `pi-uploads-${scope}`);
+  try { mkdirSync(path, { mode: 0o700 }); }
+  catch (error) { if (error.code !== "EEXIST") throw error; }
+  const info = lstatSync(path);
+  if (!info.isDirectory() || info.uid !== process.geteuid() || (info.mode & 0o777) !== 0o700) {
+    throw new Error("sandbox upload storage must be a private, runtime-owned directory");
+  }
+  return {
+    path,
+    validate(currentId) {
+      if (currentId.toLowerCase() !== nativeId.toLowerCase()) {
+        throw new HttpError(409, "conversation_stale", "Restart the changed conversation before uploading.");
+      }
+      // Temp cleaners can remove or replace a path while bwrap still has the
+      // old directory mounted. Never acknowledge a write to its replacement.
+      const current = lstatSync(path, { throwIfNoEntry: false });
+      if (!current || current.dev !== info.dev || current.ino !== info.ino || current.mode !== info.mode || current.uid !== info.uid) {
+        throw new HttpError(503, "upload_unavailable", "Upload storage changed; restart the session before uploading.");
+      }
+    },
+  };
+}
+
 class Session extends EventEmitter {
   constructor({ id, profileName, profile, resume, resumePath, name, folder, config, hiddenMcp, browserIdleTimeoutMs, evidence, postBroker, defaultsStore, spawnProcess, signalProcessGroup, now, uuid, diagnose }) {
     super();
@@ -905,7 +933,12 @@ class Session extends EventEmitter {
     else args.push("--session-id", this.nativeSessionId);
     if (name) args.push("--name", name);
     args.push(...profile.args);
-    if (config.sandbox.enable) mkdirSync(profile.sessionDir, { recursive: true, mode: 0o700 });
+    let sandbox = config.sandbox;
+    if (sandbox.enable) {
+      mkdirSync(profile.sessionDir, { recursive: true, mode: 0o700 });
+      this.uploads = sandboxUploads(profileName, profile.sessionDir, this.nativeSessionId);
+      sandbox = { ...sandbox, readOnlyPaths: [...sandbox.readOnlyPaths, this.uploads.path] };
+    }
     const browserRpcFd = config.browserEnabled ? 3 : undefined;
     const postRpcFd = postBroker ? 5 : undefined;
     const defaultsRpcFd = config.sandbox.enable ? 6 : undefined;
@@ -913,7 +946,7 @@ class Session extends EventEmitter {
     // Child RPC output is untrusted: get_state may update display state, but it
     // must never change the identity authorized for the messaging channel.
     const postSessionId = resume ?? id;
-    const launch = buildSandboxLaunch({ sandbox: config.sandbox, profile, executable: config.executable, args, browserRpcFd, postRpcFd, defaultsRpcFd });
+    const launch = buildSandboxLaunch({ sandbox, profile, executable: config.executable, args, browserRpcFd, postRpcFd, defaultsRpcFd });
     const env = { ...SAFE_CHILD_ENV, ...profile.env };
     delete env[PROJECT_MCP_ENV];
     if (hiddenMcp.length) env[PROJECT_MCP_ENV] = JSON.stringify(hiddenMcp);
@@ -2506,10 +2539,12 @@ export function createRuntime(runtimeConfig, dependencies = {}) {
         let directory;
         try {
           // mkdtemp creates a private 0700 directory; never use client path components.
-          directory = await mkdtemp(join(tmpdir(), "pi-upload-"));
+          session.uploads?.validate(session.nativeSessionId);
+          directory = await mkdtemp(join(session.uploads?.path ?? tmpdir(), "pi-upload-"));
           const path = join(directory, "file");
           await writeFile(path, bytes, { flag: "wx", mode: 0o600 });
           validate();
+          session.uploads?.validate(session.nativeSessionId);
           session.touch();
           return json(response, 201, { path, size: bytes.length, nativeSessionId: session.nativeSessionId });
         } catch (error) {
