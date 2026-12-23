@@ -3,7 +3,7 @@ import { lstat, mkdir, open, rename } from 'node:fs/promises';
 import { dirname, isAbsolute } from 'node:path';
 
 const events = new Set([
-  'runtime_started', 'runtime_shutdown', 'runtime_startup_failed', 'session_started',
+  'runtime_started', 'runtime_shutdown', 'runtime_startup_failed', 'session_started', 'session_first_output',
   'agent_start', 'agent_end', 'agent_settled', 'assistant_error', 'auto_retry_start',
   'auto_retry_end', 'compaction_start', 'compaction_end', 'summarization_retry_scheduled',
   'summarization_retry_attempt_start', 'summarization_retry_finished', 'protocol_error',
@@ -48,7 +48,7 @@ function serialize(event, fields, now) {
     const value = fields[key];
     if (typeof value === 'string' && value.length <= 48 && uuid.test(value)) record[key] = value;
   }
-  for (const key of ['attempt', 'maxAttempts', 'delayMs']) {
+  for (const key of ['attempt', 'maxAttempts', 'delayMs', 'startupMs']) {
     const value = fields[key];
     if (Number.isSafeInteger(value) && value >= 0 && value <= 2147483647) record[key] = value;
   }

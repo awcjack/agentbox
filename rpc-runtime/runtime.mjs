@@ -1136,7 +1136,10 @@ class Session extends EventEmitter {
   }
 
   onRecord(record) {
-    this.agentReady = true;
+    if (!this.agentReady) {
+      this.agentReady = true;
+      this.diagnose("session_first_output", { startupMs: this.now() - this.createdAt });
+    }
     if (record.type === "tool_execution_end" && record.result?.details?.evidence !== undefined) {
       if (this.nativeSessionId !== this.id || !this.evidence?.confirm(record)) delete record.result.details.evidence;
     }

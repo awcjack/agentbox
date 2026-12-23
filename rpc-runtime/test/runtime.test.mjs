@@ -579,9 +579,10 @@ test("disconnected provider failures and retries are journaled without payloads 
   assert.equal(text.includes("toolCall"), false);
   const rows = text.trim().split("\n").map(JSON.parse);
   assert.ok(rows.every((row) => row.sessionId === id && row.nativeSessionId === id));
-  assert.deepEqual(rows.map((row) => row.event), ["session_started", "agent_start", "assistant_error", "agent_end",
+  assert.deepEqual(rows.map((row) => row.event), ["session_started", "session_first_output", "agent_start", "assistant_error", "agent_end",
     "auto_retry_start", "auto_retry_start", "auto_retry_start", "auto_retry_end", "agent_settled", "command_requested", "stop_requested", "child_exit"]);
-  assert.equal(rows[2].websocketCode, 1012);
+  assert.ok(Number.isSafeInteger(rows[1].startupMs) && rows[1].startupMs >= 0);
+  assert.equal(rows[3].websocketCode, 1012);
   assert.deepEqual(rows.filter((row) => row.event === "auto_retry_start").map((row) => row.attempt), [1, 2, 3]);
   assert.equal(rows.find((row) => row.event === "command_requested").enabled, false);
   assert.equal(rows.find((row) => row.event === "stop_requested").reason, "runtime_shutdown");
