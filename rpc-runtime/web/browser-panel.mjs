@@ -532,7 +532,8 @@ export function mountBrowserPanel(root, options) {
       }
     }
     identitySelect.value = state.identity; identitySelect.disabled = !state.canSwitchIdentity;
-    if (notice.textContent !== state.message) notice.textContent = state.message;
+    const noticeText = state.status?.recording ? `● Recording ${state.status.recording} · ${state.message}` : state.message;
+    if (notice.textContent !== noticeText) notice.textContent = noticeText;
     acquire.disabled = !state.canAcquire; release.disabled = !state.canRelease;
     acquire.textContent = state.pendingOperation === "acquire" ? "Taking control…" : "Take control";
     controls.setAttribute("data-held", String(state.held));

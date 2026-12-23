@@ -12,6 +12,7 @@ import { browseFolders, containsFolder, selectFolder } from "./folders.mjs";
 import { buildSandboxLaunch } from "./sandbox.mjs";
 import { DownloadError, readWorkspaceDownload } from "./downloads.mjs";
 import { createBrowserClient } from "./browser-channel.mjs";
+import { createEvidenceStore } from "./browser-evidence.mjs";
 import { createPostBroker } from "./post-broker.mjs";
 import { pathToFileURL } from "node:url";
 import { createFileDefaultsStore, projectDefaults } from "./defaults-store.mjs";
@@ -253,6 +254,7 @@ const SCOPES = new Set([
   "browser:read",
   "browser:control",
   "browser:settings",
+  "browser:evidence",
 ]);
 
 const DIALOG_METHODS = new Set(["confirm", "editor", "input", "select"]);
@@ -731,6 +733,7 @@ export function normalizeConfig(runtimeConfig, environment = process.env, depend
     executable,
     sandbox,
     browserEnabled: root.browser?.enable === true,
+    evidenceEnabled: root.browser?.enable === true && root.browser.evidence === true,
     managedBrowserIdleTimeoutMs: validBrowserIdleTimeout(root.browser?.idleTimeoutMs) ? root.browser.idleTimeoutMs : 1_800_000,
     tokens,
     profiles,
@@ -851,7 +854,7 @@ function safeWrite(stream, object) {
 }
 
 class Session extends EventEmitter {
-  constructor({ id, profileName, profile, resume, resumePath, name, folder, config, hiddenMcp, browserIdleTimeoutMs, postBroker, defaultsStore, spawnProcess, signalProcessGroup, now, uuid, diagnose }) {
+  constructor({ id, profileName, profile, resume, resumePath, name, folder, config, hiddenMcp, browserIdleTimeoutMs, evidence, postBroker, defaultsStore, spawnProcess, signalProcessGroup, now, uuid, diagnose }) {
     super();
     this.id = id;
     this.profileName = profileName;
@@ -914,6 +917,9 @@ class Session extends EventEmitter {
     const env = { ...SAFE_CHILD_ENV, ...profile.env };
     delete env[PROJECT_MCP_ENV];
     if (hiddenMcp.length) env[PROJECT_MCP_ENV] = JSON.stringify(hiddenMcp);
+    this.evidence = evidence;
+    delete env.PI_RPC_BROWSER_EVIDENCE;
+    if (evidence) env.PI_RPC_BROWSER_EVIDENCE = id;
     delete env.PI_BROWSER_RPC_FD;
     delete env.PI_RPC_BROWSER_IDLE_TIMEOUT_MS;
     delete env.PI_POST_BROKER_FD;
@@ -938,7 +944,10 @@ class Session extends EventEmitter {
     });
 
     this.browserChannel = browserRpcFd === 3 && this.child.stdio?.[3]
-      ? createBrowserClient(this.child.stdio[3]) : null;
+      ? createBrowserClient(this.child.stdio[3], { receiveEvidence: evidence && (record => {
+        if (this.stopping || this.exit || this.nativeSessionId !== id || !config.evidenceEnabled) throw new Error();
+        return evidence.receive(record);
+      }) }) : null;
     this.browserPending = 0;
     if (postRpcFd === 5) {
       if (!this.child.stdio?.[5]) {
@@ -1010,6 +1019,7 @@ class Session extends EventEmitter {
       nativeSessionId: this.nativeSessionId,
       ...(this.folder === undefined ? {} : { folder: this.folder }),
       conversationReplacing: this.conversationReplacing,
+      ...(this.evidence ? { verificationEvidence: 1 } : {}),
       compactAllowed: this.profile.allowedCommands.has("compact"),
       contextWindowAllowed: this.profile.allowedCommands.has("set_context_window"),
       latestEventId: this.events.nextId - 1,
@@ -1094,6 +1104,9 @@ class Session extends EventEmitter {
 
   onRecord(record) {
     this.agentReady = true;
+    if (record.type === "tool_execution_end" && record.result?.details?.evidence !== undefined) {
+      if (this.nativeSessionId !== this.id || !this.evidence?.confirm(record)) delete record.result.details.evidence;
+    }
     if (["agent_start", "agent_end", "agent_settled", "auto_retry_start", "auto_retry_end", "compaction_start", "compaction_end", "summarization_retry_scheduled", "summarization_retry_attempt_start", "summarization_retry_finished"].includes(record.type)) {
       this.diagnose(record.type, {
         attempt: record.attempt, maxAttempts: record.maxAttempts, delayMs: record.delayMs,
@@ -1160,6 +1173,10 @@ class Session extends EventEmitter {
     if (record.type === "response" && record.command === "get_state" && record.success && record.data) {
       if (typeof record.data.sessionName === "string") this.name = record.data.sessionName;
       if (NATIVE_SESSION_ID_RE.test(record.data.sessionId ?? "") && record.data.sessionId !== this.nativeSessionId) {
+        if (this.evidence) {
+          this.evidence.dispose();
+          this.browserChannel?.close();
+        }
         this.nativeSessionId = record.data.sessionId;
         this.truncated = false;
       }
@@ -1624,7 +1641,7 @@ function browserRequest(body) {
   return { operation, payload: { ...payload, identity: payload.identity === undefined || payload.identity === "" ? "default" : payload.identity } };
 }
 
-function browserResult(data, operation, nativeSessionId, payload, canControl) {
+function browserResult(data, operation, nativeSessionId, payload, canControl, evidenceEnabled) {
   const invalid = () => { throw new HttpError(502, "browser_failed", "Browser operation failed"); };
   if (!browserObject(data) || data.version !== 1 || data.nativeSessionId !== nativeSessionId || !browserId(data.browserSessionId)
     || (data.identity === undefined ? "default" : data.identity) !== payload.identity
@@ -1645,8 +1662,11 @@ function browserResult(data, operation, nativeSessionId, payload, canControl) {
       || new Set(identities.map((entry) => entry.name)).size !== identities.length
       || !identities.some((entry) => entry.name === "default")
       || !identities.some((entry) => entry.name === base.identity && entry.ready === data.ready)) invalid();
+    const evidence = evidenceEnabled && data.capabilities.evidence === 1;
+    if (evidence && data.recording !== null && !identities.some(entry => entry.name === data.recording)) invalid();
     return { ...base, identities: identities.map(({ name, ready }) => ({ name, ready })), available: true, ready: data.ready, ownership: data.ownership,
-      capabilities: { liveView: true, takeover: true }, control: control(), permissions: { view: true, control: canControl } };
+      ...(evidence ? { recording: data.recording } : {}),
+      capabilities: { liveView: true, takeover: true, ...(evidence ? { evidence: 1 } : {}) }, control: control(), permissions: { view: true, control: canControl } };
   }
   if (operation === "frame") {
     if (!browserId(data.frameId) || !browserTime(data.createdAt) || !Number.isInteger(data.width) || data.width < 320 || data.width > 2560 || !Number.isInteger(data.height) || data.height < 240 || data.height > 1600 || data.mimeType !== "image/jpeg"
@@ -1743,6 +1763,8 @@ export function createRuntime(runtimeConfig, dependencies = {}) {
   const uuid = dependencies.randomUUID ?? randomUUID;
   const signalProcessGroup = dependencies.signalProcessGroup ?? ((pid, signal) => process.kill(-pid, signal));
   const sessions = new Map();
+  const bindEvidence = createEvidenceStore(now);
+  let evidenceReads = 0;
   const creating = new Set();
   const conversationSources = new Set();
   const preparing = new Set();
@@ -1936,7 +1958,7 @@ export function createRuntime(runtimeConfig, dependencies = {}) {
           try { await archiveHistory(profile, id); }
           catch { throw new HttpError(502, "archive_failed", "saved session could not be archived"); }
           for (const [key, session] of sessions) {
-            if (session.exit && session.nativeSessionId.toLowerCase() === id.toLowerCase()) sessions.delete(key);
+            if (session.exit && session.nativeSessionId.toLowerCase() === id.toLowerCase()) { session.evidence?.dispose(); sessions.delete(key); }
           }
         } finally { creating.delete(reservation); }
         response.statusCode = 204;
@@ -2002,7 +2024,13 @@ export function createRuntime(runtimeConfig, dependencies = {}) {
         const body = await readJson(request, config.limits.maxBodyBytes);
         if (!body || typeof body !== "object" || Array.isArray(body)) throw new HttpError(400, "invalid_session", "session request must be an object");
         const keys = Object.keys(body);
-        if (keys.some((key) => !["profile", "cwd", "resume", "name", "folder"].includes(key))) throw new HttpError(400, "invalid_session", "session request contains an unknown field");
+        if (keys.some((key) => !["profile", "cwd", "resume", "name", "folder", "verificationEvidence"].includes(key))) throw new HttpError(400, "invalid_session", "session request contains an unknown field");
+        let evidenceOwner;
+        if (body.verificationEvidence !== undefined) {
+          if (body.verificationEvidence !== true || body.resume !== undefined) throw new HttpError(400, "invalid_session", "verificationEvidence requires a fresh session and true");
+          evidenceOwner = authenticate(request, config, "browser:evidence");
+          if (!config.evidenceEnabled) throw new HttpError(409, "browser_evidence_unsupported", "Verification evidence is disabled");
+        }
         if (body.profile !== undefined && (typeof body.profile !== "string" || !config.profiles.has(body.profile))) throw new HttpError(400, "invalid_profile", "a configured profile is required");
         if (body.profile === undefined && body.cwd === undefined) body.profile = config.profiles.has("default") ? "default" : config.profiles.keys().next().value;
         let folder;
@@ -2076,7 +2104,7 @@ export function createRuntime(runtimeConfig, dependencies = {}) {
             }
           }
           if (shuttingDown) throw new HttpError(503, "shutting_down", "runtime is shutting down");
-          session = new Session({ id, profileName: body.profile, profile, resume: body.resume, resumePath, name: body.name, folder, config, hiddenMcp, browserIdleTimeoutMs, postBroker, defaultsStore, spawnProcess, signalProcessGroup, now, uuid, diagnose });
+          session = new Session({ id, evidence: evidenceOwner && bindEvidence(id, evidenceOwner), profileName: body.profile, profile, resume: body.resume, resumePath, name: body.name, folder, config, hiddenMcp, browserIdleTimeoutMs, postBroker, defaultsStore, spawnProcess, signalProcessGroup, now, uuid, diagnose });
           if (saved?.selection) {
             session.conversationLocked = true;
             preparing.add(session);
@@ -2097,11 +2125,31 @@ export function createRuntime(runtimeConfig, dependencies = {}) {
         return json(response, 201, { session: session.metadata() });
       }
 
-      const match = /^\/v1\/sessions\/([^/]+)(?:\/(rpc|events|ui|conversation|export|auto|uploads|downloads|browser(?:\/frame|\/control)?|subagents\/[^/]+))?$/.exec(url.pathname);
+      const match = /^\/v1\/sessions\/([^/]+)(?:\/(rpc|events|ui|conversation|export|auto|uploads|downloads|artifacts\/[a-f0-9-]{36}|browser(?:\/frame|\/control)?|subagents\/[^/]+))?$/.exec(url.pathname);
       if (!match || !SESSION_ID_RE.test(match[1])) throw new HttpError(404, "not_found", "route not found");
       const session = sessions.get(match[1]);
-      if (!session) throw new HttpError(404, "session_not_found", "session not found");
       const action = match[2];
+      if (action?.startsWith("artifacts/")) {
+        const principal = authenticate(request, config, "browser:evidence");
+        authenticate(request, config, "sessions:read");
+        if (!["GET", "DELETE"].includes(request.method)) throw new HttpError(405, "method_not_allowed", "Use GET or DELETE");
+        const store = session?.evidence;
+        const item = config.evidenceEnabled && store?.owner === principal && session.id === session.nativeSessionId
+          && !session.stopping && store.get(action.slice("artifacts/".length));
+        if (!item) throw new HttpError(404, "artifact_not_found", "Evidence unavailable");
+        response.setHeader("Cache-Control", "no-store");
+        if (request.method === "DELETE") { store.release(item); response.writeHead(204); return response.end(); }
+        if (evidenceReads >= 4) throw new HttpError(429, "browser_busy", "Too many active transfers");
+        evidenceReads++;
+        response.once("close", () => { evidenceReads--; });
+        response.setTimeout(30000, () => response.destroy());
+        response.writeHead(200, { "Content-Type": item.meta.mimeType, "Content-Length": item.bytes.length, "X-Content-Type-Options": "nosniff" });
+        return response.end(item.bytes);
+      }
+      if (!session) throw new HttpError(404, "session_not_found", "session not found");
+      if (session.evidence && request.method !== "GET" && authenticate(request, config, "browser:evidence") !== session.evidence.owner) {
+        throw new HttpError(403, "insufficient_scope", "Verification session belongs to another principal");
+      }
       if (action?.startsWith("subagents/")) {
         authenticate(request, config, "sessions:read");
         if (request.method !== "GET") throw new HttpError(405, "method_not_allowed", "subagent transcripts are read-only");
@@ -2196,7 +2244,7 @@ export function createRuntime(runtimeConfig, dependencies = {}) {
           }
           validate();
           let result;
-          try { result = browserResult(data, operation, nativeSessionId, payload, canControl); }
+          try { result = browserResult(data, operation, nativeSessionId, payload, canControl, !!session.evidence); }
           catch (error) { channel.close(); throw error; }
           // Browser deadlines are server timestamps. Include a server clock
           // sample so web clients need not compare them to their wall clock.
@@ -2362,6 +2410,7 @@ export function createRuntime(runtimeConfig, dependencies = {}) {
             for (const event of startupEvents) child.publish(event);
           }
           child.conversationLocked = false;
+          if (session.id === child.id) session.evidence?.dispose();
           sessions.set(child.id, child);
           committed = true;
           child.publish({ type: "supervisor", event: "conversation_changed", action: body.action,
@@ -2395,6 +2444,7 @@ export function createRuntime(runtimeConfig, dependencies = {}) {
         if (!session.exit) throw new HttpError(502, "stop_failed", "Pi has not exited; session ownership is retained");
         try { await archiveHistory(session.profile, session.nativeSessionId); }
         catch { throw new HttpError(502, "archive_failed", "Pi has stopped, but archiving failed; session ownership is retained so ending can be retried"); }
+        session.evidence?.dispose();
         sessions.delete(session.id);
         response.statusCode = 204;
         return response.end();
@@ -2544,7 +2594,7 @@ export function createRuntime(runtimeConfig, dependencies = {}) {
       const activeWork = session.status === "running"
         && (session.agentBusy || session.agentCompacting || session.compactRpc?.status === "pending"
           || session.promptRpc?.status === "pending" || session.pendingUi.size > 0 || session.browserPending > 0);
-      if (!activeWork && !session.conversationLocked && session.clients.size === 0 && session.pending.size === 0 && session.lastActivityAt < cutoff) {
+      if (!activeWork && !session.evidence?.retained() && !session.conversationLocked && session.clients.size === 0 && session.pending.size === 0 && session.lastActivityAt < cutoff) {
         session.stop("idle_cleanup").then(() => {
           if (session.exit && sessions.get(id) === session && !session.conversationLocked) sessions.delete(id);
         }).catch(() => {});
@@ -2582,6 +2632,7 @@ export function createRuntime(runtimeConfig, dependencies = {}) {
         : Promise.resolve();
       await Promise.allSettled([...sessions.values(), ...preparing].map((session) => session.stop("runtime_shutdown")));
       await closeServer;
+      for (const session of sessions.values()) session.evidence?.dispose();
       postBroker?.close();
       clearTimeout(forceClose);
       sessions.clear();
