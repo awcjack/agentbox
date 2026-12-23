@@ -732,6 +732,35 @@ let
   piPolicyExtension = "${piAgentboxExtensions}/pi-policy.ts";
   piMcpExtension = "${pi-agentbox-mcp-runtime}/lib/pi-agentbox-mcp-runtime/pi-mcp.mjs";
 
+  piGoalExtension = "${agentbox-pi-goal-runtime}/lib/agentbox-pi-goal-runtime/node_modules/@narumitw/pi-goal/dist/index.ts";
+  piCommonExtensions = [
+    "${piAgentboxExtensions}/pi-agentbox.ts"
+    piWorkflowExtension
+    pi-post.extension
+    piMcpExtension
+    "${piAgentboxExtensions}/pi-codex-accounts.ts"
+    "${piAgentboxExtensions}/pi-openai-fast.ts"
+    pi-cursor.extension
+    pi-agentsmd.extension
+  ];
+  piFinalExtensions = lib.optional withBrowser "${piAgentboxExtensions}/pi-browser.ts" ++ [
+    piPolicyExtension
+  ];
+  piExtensionArgs = lib.concatMapStringsSep " " (path: "-e ${lib.escapeShellArg path}");
+  # Use the pinned loader and the exact final store paths (part of Jiti's
+  # cache keys). Load factories only, never run session_start or project code.
+  piJitiCache = runCommand "pi-rpc-jiti-cache" { } ''
+    export HOME=$TMPDIR PI_CODING_AGENT_DIR=$TMPDIR/pi PI_OFFLINE=1 XDG_CACHE_HOME=$TMPDIR/cache
+    ${nodejs_22}/bin/node --input-type=module <<'JS'
+    import { loadExtensions } from '${pi-coding-agent}/lib/node_modules/pi-monorepo/dist/core/extensions/loader.js';
+    const paths = ${builtins.toJSON (piCommonExtensions ++ [ piGoalExtension ] ++ piFinalExtensions)};
+    const loaded = await loadExtensions(paths, process.cwd());
+    if (loaded.errors.length) throw new Error(JSON.stringify(loaded.errors));
+    JS
+    test -n "$(ls -A "$XDG_CACHE_HOME/pi/jiti")"
+    mv "$XDG_CACHE_HOME/pi/jiti" "$out"
+  '';
+
   # Disable extension discovery and force-load only immutable Agentbox code. The
   # policy extension is deliberately last so it observes tools registered by all
   # earlier trusted extensions. Delegated/RPC children re-enter this wrapper via
@@ -774,21 +803,13 @@ let
     # child role tools, step limits and approval transport solely workflow-owned.
     goalArgs=()
     if [ "''${PI_WORKFLOW_CHILD:-}" != 1 ] && [ "''${PI_WORKFLOW_APPROVAL_VERSION+x}" != x ]; then
-      goalArgs=(-e ${agentbox-pi-goal-runtime}/lib/agentbox-pi-goal-runtime/node_modules/@narumitw/pi-goal/dist/index.ts)
+      goalArgs=(-e ${piGoalExtension})
     fi
     exec ${pi-coding-agent}/bin/pi \
       --no-extensions \
-      -e ${piAgentboxExtensions}/pi-agentbox.ts \
-      -e ${piWorkflowExtension} \
-      -e ${pi-post.extension} \
-      -e ${piMcpExtension} \
-      -e ${piAgentboxExtensions}/pi-codex-accounts.ts \
-      -e ${piAgentboxExtensions}/pi-openai-fast.ts \
-      -e ${pi-cursor.extension} \
-      -e ${pi-agentsmd.extension} \
+      ${piExtensionArgs piCommonExtensions} \
       "''${goalArgs[@]}" \
-      ${lib.optionalString withBrowser "-e ${piAgentboxExtensions}/pi-browser.ts"} \
-      -e ${piPolicyExtension} \
+      ${piExtensionArgs piFinalExtensions} \
       "$@"
   '';
 
@@ -2460,6 +2481,8 @@ in
     mkdir -p root
 
     # Install config files
+    mkdir -p etc/agentbox
+    cp -r ${piJitiCache} etc/agentbox/pi-jiti
     cp ${passwdFile} etc/passwd
     cp ${groupFile} etc/group
     cp ${shadowFile} etc/shadow

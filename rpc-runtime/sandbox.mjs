@@ -56,6 +56,12 @@ if [ -n "$nix_store" ]; then
   done < /etc/agentbox/nix-builds/store-paths
 fi
 "$tools/mkdir" -p -- "$agent"
+# Copy only the immutable image seed. Never share writable compiled code
+# between profiles, and never rely on an inherited cache path for this copy.
+if [ -d /etc/agentbox/pi-jiti ] && [ ! -e /home/agent/.cache/pi ]; then
+  "$tools/mkdir" -p /home/agent/.cache/pi
+  "$tools/cp" -R --no-preserve=mode /etc/agentbox/pi-jiti /home/agent/.cache/pi/jiti
+fi
 for name in auth.json settings.json models.json models-store.json; do
   if [ -f "$seed/$name" ]; then
     "$tools/cp" -- "$seed/$name" "$agent/$name"
