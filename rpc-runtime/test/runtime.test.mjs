@@ -2409,6 +2409,60 @@ test("uploads enforce auth, identity, profile, bounds and generated private path
   assert.equal((await fetch(`${baseUrl}/attachments.mjs`)).status, 200);
 });
 
+test("sandbox uploads land in a private read-only mount reused only on resume", { skip: process.platform !== "linux" }, async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "pi-sandbox-uploads-"));
+  const previous = process.env.TMPDIR;
+  process.env.TMPDIR = root;
+  t.after(async () => {
+    if (previous === undefined) delete process.env.TMPDIR;
+    else process.env.TMPDIR = previous;
+    await rm(root, { recursive: true, force: true });
+  });
+  const cwd = join(root, "project"), sessionDir = join(root, "history");
+  await mkdir(cwd);
+  const settings = config({ profiles: { default: { cwd, sessionDir } }, sandbox: { enable: true, executable: "/bin/bwrap" } });
+  const { baseUrl, spawns, children } = await fixture(t, settings, { realpath: sandboxRealpath });
+  const id = await createSession(baseUrl);
+  await createSession(baseUrl);
+  const upload = (nativeId = id) => request(baseUrl, `/v1/sessions/${id}/uploads`, {
+    method: "POST", headers: { "X-Pi-Session-Id": nativeId }, body: { profile: "default", data: "AP9BQgo=" },
+  });
+  const result = await upload();
+  assert.equal(result.response.status, 201);
+  const { path } = result.body;
+  const mount = join(path, "../..");
+  assert.equal(join(mount, ".."), root);
+  assert.equal((await stat(mount)).mode & 0o777, 0o700);
+  assert.deepEqual(await readFile(path), Buffer.from("AP9BQgo=", "base64"));
+  const hasMount = ({ args }) => args.some((arg, i) => arg === "--ro-bind" && args[i + 1] === mount && args[i + 2] === mount);
+  assert.ok(hasMount(spawns[0]));
+  assert.ok(!spawns[1].args.includes(mount));
+  assert.ok(!spawns[0].args.includes(root), "never bind the supervisor's temp directory");
+  assert.equal(join((await upload()).body.path, "../.."), mount);
+
+  // A recreated host directory isn't the one bound into an already running child.
+  const moved = `${mount}-moved`;
+  await rename(mount, moved);
+  await mkdir(mount, { mode: 0o700 });
+  assert.equal((await upload()).response.status, 503);
+  await rm(mount, { recursive: true });
+  await rename(moved, mount);
+  // Even with a matching header, child-reported state cannot retarget a mount.
+  children[0].output({ type: "response", command: "get_state", success: true, data: { sessionId: RESUME_ID } });
+  assert.equal((await upload(RESUME_ID)).response.status, 409);
+  children[0].kill("SIGTERM");
+  await writeFile(join(sessionDir, `${id}.jsonl`), JSON.stringify({ type: "session", id, cwd }) + "\n");
+  await createSession(baseUrl, { profile: "default", resume: id });
+  assert.ok(hasMount(spawns[2]));
+
+  children[2].kill("SIGTERM");
+  await rename(mount, moved);
+  await symlink(moved, mount);
+  const rejected = await request(baseUrl, "/v1/sessions", { method: "POST", body: { profile: "default", resume: id } });
+  assert.equal(rejected.body.error.code, "spawn_failed");
+  assert.equal(spawns.length, 3);
+});
+
 test("uploads reject read-only credentials", async (t) => {
   const readToken = "read-only-upload-token";
   const { baseUrl } = await fixture(t, config({ auth: { tokens: [
