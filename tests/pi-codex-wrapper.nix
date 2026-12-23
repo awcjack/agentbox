@@ -5,7 +5,7 @@ let
   pi-agentsmd = pkgs.callPackage ../pi-agentsmd.nix { };
   fakePi = pkgs.writeShellScriptBin "pi" ''
     if [ "''${!#}" = --test-browser-env ]; then
-      printf '%s\n' "''${PI_BROWSER_EXECUTABLE-unset}" "''${PI_BROWSER_CHROMIUM-unset}" "$PI_AGENTBOX_RUNTIME_CONFIG" "''${PI_BROWSER_FLOCK-unset}"
+      printf '%s\n' "''${PI_BROWSER_EXECUTABLE-unset}" "''${PI_BROWSER_CHROMIUM-unset}" "$PI_AGENTBOX_RUNTIME_CONFIG" "''${PI_BROWSER_FLOCK-unset}" "''${PI_BROWSER_RELAY-unset}" "''${PI_BROWSER_FFMPEG-unset}"
       exit 0
     fi
     printf '%s\n' "$@"
@@ -23,6 +23,7 @@ let
         agent-browser = "/packaged-agent-browser";
         agentbox-browser = "/packaged-chromium";
         util-linux = "/packaged-flock";
+        ffmpeg-headless = "/packaged-ffmpeg";
         inherit (pkgs) coreutils runCommand;
         pi-coding-agent = fakePi;
         pi-post = pkgs.callPackage ../pi-post.nix { };
@@ -102,17 +103,22 @@ pkgs.runCommand "pi-codex-wrapper-test" { } ''
   for envMode in clean inherited; do
     envArgs=(-i)
     if [ "$envMode" = inherited ]; then
-      envArgs=(PI_BROWSER_EXECUTABLE=/untrusted PI_BROWSER_CHROMIUM=/untrusted PI_BROWSER_FLOCK=/untrusted PI_AGENTBOX_RUNTIME_CONFIG=/untrusted)
+      envArgs=(PI_BROWSER_EXECUTABLE=/untrusted PI_BROWSER_CHROMIUM=/untrusted PI_BROWSER_FLOCK=/untrusted PI_BROWSER_FFMPEG=/untrusted PI_BROWSER_RELAY=/untrusted PI_AGENTBOX_RUNTIME_CONFIG=/untrusted)
     fi
     mapfile -t browserEnv < <(env "''${envArgs[@]}" ${browserWrapper}/bin/pi --test-browser-env)
     test "''${browserEnv[0]}" = /packaged-agent-browser/bin/agent-browser
     test "''${browserEnv[1]}" = /packaged-chromium/bin/agentbox-browser-chromium
     test "''${browserEnv[2]}" = /etc/agentbox/pi-runtime.json
     test "''${browserEnv[3]}" = /packaged-flock/bin/flock
+    test "''${browserEnv[4]}" = "''${browserArgs[20]%/*}/relay/ffmpeg"
+    test -x "''${browserEnv[4]}"
+    test "''${browserEnv[5]}" = /packaged-ffmpeg/bin/ffmpeg
     mapfile -t baseEnv < <(env "''${envArgs[@]}" ${wrapper}/bin/pi --test-browser-env)
     test "''${baseEnv[0]}" = unset
     test "''${baseEnv[1]}" = unset
     test "''${baseEnv[3]}" = unset
+    test "''${baseEnv[4]}" = unset
+    test "''${baseEnv[5]}" = unset
   done
   touch $out
 ''

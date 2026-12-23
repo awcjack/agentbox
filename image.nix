@@ -88,6 +88,7 @@
   # Languages & runtimes
   go,
   nodejs_22,
+  ffmpeg-headless,
   bun,
   python312,
   uv,
@@ -719,6 +720,11 @@ let
     ${lib.optionalString withBrowser ''
       cp ${./extensions/pi-browser.ts} $out/pi-browser.ts
       cp ${./extensions/browser-decisions.ts} $out/browser-decisions.ts
+      cp ${./extensions/browser-recording.mjs} $out/browser-recording.mjs
+      mkdir -p $out/relay
+      printf '%s\n' '#!${nodejs_22}/bin/node' > $out/relay/ffmpeg
+      cat ${./extensions/browser-encoder-relay.mjs} >> $out/relay/ffmpeg
+      chmod 0555 $out/relay/ffmpeg
       cp ${./rpc-runtime/browser-channel.mjs} $out/browser-channel.mjs
     ''}
   '';
@@ -756,10 +762,12 @@ let
           export PI_BROWSER_EXECUTABLE=${agent-browser}/bin/agent-browser
           export PI_BROWSER_CHROMIUM=${agentbox-browser}/bin/agentbox-browser-chromium
           export PI_BROWSER_FLOCK=${util-linux}/bin/flock
+          export PI_BROWSER_RELAY=${piAgentboxExtensions}/relay/ffmpeg
+          export PI_BROWSER_FFMPEG=${ffmpeg-headless}/bin/ffmpeg
         ''
       else
         ''
-          unset PI_BROWSER_EXECUTABLE PI_BROWSER_CHROMIUM PI_BROWSER_FLOCK
+          unset PI_BROWSER_EXECUTABLE PI_BROWSER_CHROMIUM PI_BROWSER_FLOCK PI_BROWSER_RELAY PI_BROWSER_FFMPEG
         ''
     }
     # Goal is a parent-session workflow, never a delegated child's loop. Keep

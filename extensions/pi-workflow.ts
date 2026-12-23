@@ -803,6 +803,7 @@ export function createPiWorkflowExtension(dependencies: PiWorkflowDependencies =
             const childEnv: NodeJS.ProcessEnv = { ...process.env, PI_WORKFLOW_CHILD: "1", PI_WORKFLOW_FAST_MODE: fastMode ? "on" : "off", [APPROVAL_ENV]: APPROVAL_VERSION }
             delete childEnv.PI_POST_BROKER_FD // Parent-only broker channel; preserve the scoped private relay socket.
             delete childEnv.PI_BROWSER_ROOT
+            delete childEnv.PI_RPC_BROWSER_EVIDENCE
             delete childEnv.PI_BROWSER_RPC_FD // Parent-only supervisor channel; fd3 may carry child approvals.
             delete childEnv.PI_BROWSER_TASK_ID
             delete childEnv.PI_BROWSER_PARENT_TASK_ID

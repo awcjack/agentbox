@@ -12,6 +12,7 @@ import { setTimeout as delay } from "node:timers/promises"
 import { BROWSER_OPERATION_TIMEOUT_MS, BROWSER_REQUEST_TIMEOUT_MS, createBrowserClient } from "../extensions/browser-channel.mjs"
 import { BrowserIdentities, BrowserSession, browserArgs, humanBrowserCommands, parseBrowserConfig, createPiBrowserExtension, runBrowser, withBrowserLock } from "../extensions/pi-browser.ts"
 import type { BrowserConfig, BrowserRunner, RunOptions, BrowserLock } from "../extensions/pi-browser.ts"
+import { startEncoder, validateMedia } from "../extensions/browser-recording.mjs"
 import { snapshotRef, runFixtureBrowser } from "./browser-smoke-helpers.ts"
 import { DECISIONS_DEFAULTS } from "../extensions/browser-decisions.ts"
 import type { DecisionPlan } from "../extensions/browser-decisions.ts"
@@ -241,6 +242,50 @@ test("managed config is disabled by default and rejects malformed enable/configu
   const parsed = parseBrowserConfig({ browser: config({ allowedDomains: domains }) })
   domains.push("other.com")
   assert.deepEqual(parsed.allowedDomains, ["example.com", "*.example.org"])
+})
+
+test("encoder failure closes the one-shot socket and never accepts broken media", async t => {
+  const dir = await fs.mkdtemp(join(tmpdir(), "rec-test-"))
+  t.after(() => fs.rm(dir, { recursive: true, force: true }))
+  const signal = AbortSignal.timeout(5000)
+  // Node rejects the fixed FFmpeg options; no CLI, page or fixture bytes needed.
+  const failed = deferred<string>()
+  const encoder = await startEncoder(process.execPath, dir, signal, error => failed.resolve(error.code))
+  await assert.rejects(encoder.ready(signal))
+  assert.equal(await failed.promise, "browser_evidence_failed")
+  await encoder.close()
+  assert.deepEqual(await fs.readdir(dir), [])
+  await assert.rejects(validateMedia(process.execPath, jpeg, undefined, signal), { code: "browser_evidence_failed" })
+  await assert.rejects(validateMedia(process.execPath, Buffer.from("1a45dfa3", "hex"), 1, signal), { code: "browser_evidence_failed" })
+})
+
+test("recording and evidence are explicit, unavailable without verification and denied to delegates", async t => {
+  const { session, fake } = await setup(t, { evidence: true })
+  const child = await setup(t, { evidence: true }, fake, "child", session.root)
+  for (const agent of [session, child.session]) {
+    for (const action of ["record_start", "record_stop", "record_discard", "screenshot"] as const) {
+      await assert.rejects(agent.execute({ action, ...(action === "screenshot" ? { evidence: true } : {}) }), { code: "browser_evidence_unsupported" })
+    }
+    assert.equal(agent.metadata().capabilities.evidence, undefined)
+  }
+  assert.equal(fake.calls.length, 0)
+  for (const action of ["record_start", "record_stop", "record_discard"]) {
+    for (const key of ["path", "url", "target", "tabId", "save", "evidence", "command", "destination"]) {
+      assert.throws(() => browserArgs({ action, [key]: "bad" } as any))
+    }
+    assert.throws(() => humanBrowserCommands({ action }))
+  }
+  assert.throws(() => browserArgs({ action: "screenshot", evidence: "true" } as any))
+  assert.throws(() => browserArgs({ action: "pointer", evidence: true }))
+})
+
+test("evidence never enables with just a configured runtime, a wrong native ID or missing bridge", async t => {
+  for (const env of [{}, { PI_RPC_BROWSER_EVIDENCE: "native-one" }, { PI_RPC_BROWSER_EVIDENCE: "wrong", PI_BROWSER_RPC_FD: "3" }]) {
+    const h = harness(fakeBrowser(), async () => ({ browser: config({ evidence: true }) }), { ...env, PI_BROWSER_FFMPEG: process.execPath, PI_BROWSER_RELAY: process.execPath }, new PassThrough())
+    t.after(h.stop); await h.start()
+    await assert.rejects(h.execute({ action: "record_start" }), { code: "browser_evidence_unsupported" })
+    assert.equal((await h.execute({ action: "status" })).details.browser.capabilities.evidence, undefined)
+  }
 })
 
 test("validated actions expose no raw CLI flags, selectors, credentials, local files or JS", () => {
