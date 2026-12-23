@@ -12,7 +12,9 @@ conversation's selected browser tab**. Takeover pauses structured browser action
 its delegated family, using a common private-root kernel lock and expiring lease.
 Human interactions initially use accessibility refs (click/fill), bounded key/
 scroll input, and navigation. Delegated-tab selection, pixel input, full streaming,
-artifact downloads and persistent login remain follow-up work.
+artifact downloads and persistent login are outside Phase 2. See the separate
+[verification evidence proposal](browser-evidence.md) for the optional reverse
+fd 3 messages and authenticated retrieval of finalized artifacts only.
 
 No new TCP listener, public CDP endpoint, WebSocket upgrade, raw JavaScript,
 client-chosen filesystem path or browser endpoint. Preview uses bounded JPEG JSON
