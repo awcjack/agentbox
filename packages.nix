@@ -99,6 +99,8 @@ in
     let
       testSource = pkgs.runCommand "pi-codex-accounts-test-source" { } ''
         mkdir -p $out/tests $out/extensions
+        mkdir -p $out/rpc-runtime
+        cp ${./rpc-runtime/public-catalog.mjs} $out/rpc-runtime/public-catalog.mjs
         cp ${./tests/pi-openai-catalog-refresh.mjs} $out/tests/pi-openai-catalog-refresh.mjs
         cp ${./tests/pi-codex-accounts.mjs} $out/tests/pi-codex-accounts.mjs
         cp ${./tests/pi-compaction.mjs} $out/tests/pi-compaction.mjs
@@ -337,6 +339,7 @@ in
         cp ${./rpc-runtime/runtime.mjs} $out/runtime.mjs
         cp ${./rpc-runtime/project-mcp.mjs} $out/project-mcp.mjs
         cp ${./rpc-runtime/main.mjs} $out/main.mjs
+        cp ${./rpc-runtime/public-catalog.mjs} $out/public-catalog.mjs
         cp ${./rpc-runtime/diagnostics.mjs} $out/diagnostics.mjs
         cp ${./rpc-runtime/sandbox.mjs} $out/sandbox.mjs
         cp ${./rpc-runtime/nix-builds.mjs} $out/nix-builds.mjs

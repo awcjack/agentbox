@@ -74,9 +74,9 @@ export default async function codexAccounts(pi: ExtensionAPI) {
         }
       })();
     });
-  // Pi resolves CLI/default/restored models BEFORE session_start. Refresh both
-  // complete public catalogs here, not a curated list of model IDs. Pi owns the
-  // persisted cache, TTL/ETag revalidation, offline fallback and user overlays.
+  // Pi resolves CLI/default/restored models BEFORE session_start. Managed RPC
+  // preflights missing selections in main.ts and refreshes in the background;
+  // never hold the first state/messages responses for a routine revalidation.
   // Public catalog refresh never needs or refreshes account credentials, even
   // when only Codex Work is signed in. PI_OFFLINE still disables network access.
   // The managed CLI uses PI_CODING_AGENT_DIR for both this and its main runtime.
@@ -87,6 +87,7 @@ export default async function codexAccounts(pi: ExtensionAPI) {
   });
   await catalog.refresh({
     providers: ["openai", native.id],
+    ...(process.env.PI_AGENTBOX_RPC === "1" ? { allowNetwork: false } : {}),
     signal: AbortSignal.timeout(10_000),
   });
   const initialModels = catalog.getProvider(native.id)?.getModels() ?? native.getModels();

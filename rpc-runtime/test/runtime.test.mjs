@@ -246,6 +246,7 @@ async function fixture(t, customConfig = config(), options = {}) {
   const spawn = (file, args, spawnOptions) => {
     const child = new FakeChild(spawnOptions.stdio[3] === "pipe");
     if (spawnOptions.stdio[4] === "pipe") child.stdio[4] = new PassThrough();
+    if (spawnOptions.stdio[7] === "pipe") child.stdio[7] = new PassThrough();
     if (spawnOptions.stdio[5] === "pipe") [child.stdio[5], child.postPeer] = browserDuplexPair();
     if (spawnOptions.stdio[6] === "pipe") [child.stdio[6], child.defaultsPeer] = browserDuplexPair();
     if (child.browserPeer && options.browserHandler) serveBrowserChannel(child.browserPeer, options.browserHandler);
@@ -264,6 +265,7 @@ async function fixture(t, customConfig = config(), options = {}) {
     signalProcessGroup: options.signalProcessGroup,
     diagnostics: options.diagnostics,
     defaultsStore: options.defaultsStore,
+    publicCatalog: options.publicCatalog,
     browserSettingsPath: options.browserSettingsPath,
     projectMcpSettingsDir: options.projectMcpSettingsDir,
   });
@@ -275,6 +277,30 @@ async function fixture(t, customConfig = config(), options = {}) {
   });
   return { runtime, children, spawns, baseUrl, postRoot };
 }
+
+test("online sandboxes receive a private public catalog snapshot via bwrap, offline profiles never fetch", { skip: process.platform !== "linux" }, async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "pi-public-seed-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const cwd = join(root, "project");
+  await mkdir(cwd);
+  const profiles = {
+    default: { cwd, sessionDir: join(root, "sessions") },
+    offline: { cwd, sessionDir: join(root, "offline"), args: ["--offline"] },
+    env: { cwd, sessionDir: join(root, "env"), env: { PI_OFFLINE: "1" } },
+  };
+  let reads = 0;
+  const seed = Buffer.from('{"openai":{"models":[]}}');
+  const f = await fixture(t, config({ profiles, sandbox: { enable: true, executable: "/bin/bwrap" } }), {
+    realpath: sandboxRealpath, publicCatalog: { seed() { reads++; return seed; } },
+  });
+  for (const profile of Object.keys(profiles)) await createSession(f.baseUrl, { profile });
+  assert.equal(reads, 1);
+  const args = f.spawns[0].args, index = args.indexOf("--file");
+  assert.deepEqual(args.slice(index, index + 3), ["--file", "7", "/run/pi-seed/models-store.json"]);
+  assert.deepEqual(f.children[0].stdio[7].read(), seed);
+  assert.ok(f.children[0].stdio[7].writableEnded);
+  for (const spawn of f.spawns.slice(1)) assert.equal(spawn.options.stdio.length, 7);
+});
 
 test("live profile discovery adds projects without restarting sessions and respects exclusions", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "pi-live-profiles-"));
@@ -1686,6 +1712,7 @@ test("session creation uses an isolated environment and exact profile-owned resu
   ]);
   assert.equal(spawns[0].options.cwd, "/workspace");
   assert.deepEqual(spawns[0].options.env, {
+    PI_AGENTBOX_RPC: "1",
     HOME: "/home/agent",
     XDG_CONFIG_HOME: "/home/agent/.config",
     XDG_CACHE_HOME: "/home/agent/.cache",

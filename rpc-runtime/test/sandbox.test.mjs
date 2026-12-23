@@ -192,7 +192,7 @@ enabledTest("bootstrap uses private writable config copies and never persists re
   input.executable = process.env.TEST_BASH ?? "/bin/sh";
   const seed = join(input.root, "seeds");
   mkdirSync(seed);
-  for (const name of ["auth.json", "settings.json", "models.json"]) {
+  for (const name of ["auth.json", "settings.json", "models.json", "models-store.json"]) {
     writeFileSync(join(seed, name), JSON.stringify({ fixture: name }));
     chmodSync(join(seed, name), 0o400);
   }
@@ -212,6 +212,8 @@ enabledTest("bootstrap uses private writable config copies and never persists re
     assert.equal(result.status, 0, result.stderr || result.error?.message);
     assert.ok(!existsSync(unexpected), "bootstrap must not source injected shell startup files");
     assert.equal(readFileSync(join(home, "auth.json"), "utf8"), "refreshed");
+    assert.deepEqual(JSON.parse(readFileSync(join(home, "models-store.json"))), { fixture: "models-store.json" });
+    writeFileSync(join(home, "models-store.json"), "child-only");
     assert.equal(statSync(join(home, "auth.json")).mode & 0o777, 0o600);
     for (const name of ["auth.json", "settings.json", "models.json"]) assert.deepEqual(JSON.parse(readFileSync(join(seed, name), "utf8")), { fixture: name });
   }

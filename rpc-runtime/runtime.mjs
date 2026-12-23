@@ -946,8 +946,10 @@ class Session extends EventEmitter {
     // Child RPC output is untrusted: get_state may update display state, but it
     // must never change the identity authorized for the messaging channel.
     const postSessionId = resume ?? id;
-    const launch = buildSandboxLaunch({ sandbox, profile, executable: config.executable, args, browserRpcFd, postRpcFd, defaultsRpcFd });
-    const env = { ...SAFE_CHILD_ENV, ...profile.env };
+    const catalog = sandbox.enable && profile.env.PI_OFFLINE === undefined && !args.includes("--offline")
+      ? config.publicCatalog?.seed() : undefined;
+    const launch = buildSandboxLaunch({ sandbox, profile, executable: config.executable, args, browserRpcFd, postRpcFd, defaultsRpcFd, seedCatalog: Boolean(catalog) });
+    const env = { ...SAFE_CHILD_ENV, ...profile.env, PI_AGENTBOX_RPC: "1" };
     delete env[PROJECT_MCP_ENV];
     if (hiddenMcp.length) env[PROJECT_MCP_ENV] = JSON.stringify(hiddenMcp);
     this.evidence = evidence;
@@ -968,7 +970,7 @@ class Session extends EventEmitter {
       cwd: profile.cwd,
       env,
       stdio: defaultsRpcFd === 6
-        ? ["pipe", "pipe", "pipe", browserRpcFd === 3 ? "pipe" : "ignore", launch.argumentData ? "pipe" : "ignore", postRpcFd === 5 ? "pipe" : "ignore", "pipe"]
+        ? ["pipe", "pipe", "pipe", browserRpcFd === 3 ? "pipe" : "ignore", launch.argumentData ? "pipe" : "ignore", postRpcFd === 5 ? "pipe" : "ignore", "pipe", ...(catalog ? ["pipe"] : [])]
         : launch.argumentData
           ? ["pipe", "pipe", "pipe", browserRpcFd === 3 ? "pipe" : "ignore", "pipe"]
           : browserRpcFd === 3 ? ["pipe", "pipe", "pipe", "pipe"] : ["pipe", "pipe", "pipe"],
@@ -1033,6 +1035,11 @@ class Session extends EventEmitter {
       // EPIPE is expected if it fails to start; child error/exit handles that.
       this.child.stdio[4].on("error", () => {});
       this.child.stdio[4].end(launch.argumentData);
+    }
+    if (catalog) {
+      // Bubblewrap consumes fd 7 before exec; never accept updates from Pi.
+      this.child.stdio[7].on("error", () => {});
+      this.child.stdio[7].end(catalog);
     }
     this.publish({ type: "supervisor", event: "session_started", sessionId: id });
     this.diagnose("session_started");
@@ -1773,7 +1780,7 @@ export function createRuntime(runtimeConfig, dependencies = {}) {
       throw new Error("piRpcApi.sandbox.executable must resolve to an immutable Nix store path");
     }
   }
-  const config = { ...normalizedConfig, executable, sandbox };
+  const config = { ...normalizedConfig, executable, sandbox, publicCatalog: dependencies.publicCatalog };
   const spawnProcess = dependencies.spawn;
   if (typeof spawnProcess !== "function") throw new Error("createRuntime requires dependencies.spawn");
   const now = dependencies.now ?? Date.now;

@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import { createRuntime } from "./runtime.mjs";
+import { createPublicCatalog, loadPublicCatalog } from "./public-catalog.mjs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { createDiagnosticJournal } from "./diagnostics.mjs";
@@ -15,7 +16,9 @@ const diagnostics = createDiagnosticJournal({
 
 try {
   const config = JSON.parse(await readFile(configPath, "utf8"));
-  runtime = createRuntime(config, { spawn, diagnostics });
+  const publicCatalog = process.env.PI_RPC_PI_PACKAGE_DIR && process.env.PI_OFFLINE === undefined
+    ? createPublicCatalog(() => loadPublicCatalog(process.env.PI_RPC_PI_PACKAGE_DIR)) : undefined;
+  runtime = createRuntime(config, { spawn, diagnostics, publicCatalog });
   const address = await runtime.listen();
   diagnostics.record("runtime_started");
   process.stderr.write(`pi-rpc-runtime listening on ${address.address}:${address.port}\n`);

@@ -56,7 +56,7 @@ if [ -n "$nix_store" ]; then
   done < /etc/agentbox/nix-builds/store-paths
 fi
 "$tools/mkdir" -p -- "$agent"
-for name in auth.json settings.json models.json; do
+for name in auth.json settings.json models.json models-store.json; do
   if [ -f "$seed/$name" ]; then
     "$tools/cp" -- "$seed/$name" "$agent/$name"
     "$tools/chmod" 600 -- "$agent/$name"
@@ -116,7 +116,7 @@ function restricted(path, label) {
  * As with all pathname-based mounts, trusted host administrators must not rename
  * or replace these directories between validation and exec (TOCTOU).
  */
-export function buildSandboxLaunch({ executable, args, profile, sandbox, browserRpcFd, postRpcFd, defaultsRpcFd }, { nixStoreMounts = nixBuildStoreMounts } = {}) {
+export function buildSandboxLaunch({ executable, args, profile, sandbox, browserRpcFd, postRpcFd, defaultsRpcFd, seedCatalog }, { nixStoreMounts = nixBuildStoreMounts } = {}) {
   // Never accept arbitrary descriptor ranges: fd 3 is the sole private bridge.
   if (browserRpcFd !== undefined && browserRpcFd !== 3) throw new Error("sandbox browserRpcFd must be 3");
   if (postRpcFd !== undefined && postRpcFd !== 5) throw new Error("sandbox postRpcFd must be 5");
@@ -254,6 +254,8 @@ export function buildSandboxLaunch({ executable, args, profile, sandbox, browser
     }
     launchArgs.push("--ro-bind", target, `${seedDir}/${name}`);
   }
+  // This is a supervisor-owned public snapshot, NOT another host config mount.
+  if (seedCatalog) launchArgs.push("--file", "7", `${seedDir}/models-store.json`);
   launchArgs.push(...managedGitConfigMount(), ...sshArgs);
   launchArgs.push("--bind", cwd, cwd, "--bind", sessionDir, sessionDir);
   for (const [flag, path] of extras) launchArgs.push(flag, path, path);
