@@ -12,6 +12,8 @@ export function localDownloadPath(value, { encoded = false, explicit = false } =
   }
   if ((path.startsWith('"') && path.endsWith('"')) || (path.startsWith("'") && path.endsWith("'"))) path = path.slice(1, -1);
   if (!path || /[\x00-\x1f\x7f\\]/.test(path) || /^(?:[a-z][a-z\d+.-]*:|\/\/|#|~)/i.test(path) || path.endsWith("/")) return null;
+  // A Markdown example in inline code is not a path just because its URL has slashes.
+  if (!explicit && /^!?\[.*\]\(/.test(path)) return null;
   if (!explicit && !path.includes("/") && !/\.[a-z\d_-]{1,16}$/i.test(path)) return null;
   return path;
 }
