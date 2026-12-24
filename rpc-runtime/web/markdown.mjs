@@ -30,27 +30,73 @@ function linkDestination(text, start) {
   return { href: href.replace(/ /g, "%20"), end: i + close[0].length };
 }
 
+// Only commit matched spans. Unmatched delimiters (including streamed input)
+// remain in the text between spans. Code and link destinations are opaque.
 export function inlineTokens(text) {
   text = String(text ?? "");
-  const tokens = [];
-  const pattern = /(`+)([^`]*?)\1|\*\*([^*]+)\*\*|__([^_]+)__|\*([^*\n]+)\*|_([^_\n]+)_|\[([^\]\n]+)\]\(/g;
-  let offset = 0;
-  for (let match; (match = pattern.exec(text));) {
-    const destination = match[7] ? linkDestination(text, pattern.lastIndex) : null;
-    if (match[7] && !destination) continue;
-    if (destination) pattern.lastIndex = destination.end;
-    if (match.index > offset) tokens.push({ type: "text", text: text.slice(offset, match.index) });
-    if (match[1]) tokens.push({ type: "code", text: match[2] });
-    else if (match[3] || match[4]) tokens.push({ type: "strong", text: match[3] || match[4] });
-    else if (match[5] || match[6]) tokens.push({ type: "em", text: match[5] || match[6] });
-    else {
-      const href = safeHref(destination.href);
-      tokens.push(href ? { type: "a", text: match[7], href } : { type: "text", text: text.slice(match.index, pattern.lastIndex) });
+  const spans = [];
+  let open = [];
+  const pattern = /(?<!`)(`+)(?!`)([\s\S]*?)(?<!`)\1(?!`)|\[|\]|\*+|_+/g;
+  function collect(first, start, end) {
+    const tokens = [];
+    for (const span of spans.splice(first)) {
+      if (span.start > start) tokens.push({ type: "text", text: text.slice(start, span.start) });
+      tokens.push(span.token);
+      start = span.end;
     }
-    offset = pattern.lastIndex;
+    if (start < end) tokens.push({ type: "text", text: text.slice(start, end) });
+    return tokens;
   }
-  if (offset < text.length) tokens.push({ type: "text", text: text.slice(offset) });
-  return tokens;
+  function wrap(index, contentEnd, type, href) {
+    const { marker, first, start } = open[index];
+    open.length = index;
+    const children = collect(first, start + marker.length, contentEnd);
+    const label = children.map(child => child.text).join("");
+    let token = { type, text: label };
+    if (children.some(child => child.type !== "text")) token.children = children;
+    if (href) token.href = href;
+    if (marker.length === 3) token = { type: "strong", text: label, children: [token] };
+    spans.push({ start, end: pattern.lastIndex, token });
+  }
+  for (let match; (match = pattern.exec(text));) {
+    const [marker, ticks, code] = match;
+    const before = text[match.index - 1] ?? "", after = text[pattern.lastIndex] ?? "";
+    if (ticks) {
+      spans.push({ start: match.index, end: pattern.lastIndex, token: { type: "code", text: code } });
+      continue;
+    }
+    if (marker === "]") {
+      const index = open.findLastIndex(item => item.marker === "[");
+      if (index < 0) continue;
+      const { start, first } = open[index];
+      if (after !== "(" || match.index === start + 1 || text.slice(start, match.index).includes("\n")) {
+        open.splice(index, 1);
+        continue;
+      }
+      const destination = linkDestination(text, pattern.lastIndex + 1);
+      const href = destination && safeHref(destination.href);
+      if (destination) pattern.lastIndex = destination.end;
+      if (!href) {
+        // Keep rejected or still-streaming links literal, including the label.
+        spans.length = first;
+        open.length = index;
+        continue;
+      }
+      wrap(index, match.index, "a", href);
+      open = open.filter(item => item.marker !== "["); // Never nest anchors.
+      continue;
+    }
+    if (marker.length > 3 || (marker.startsWith("_") && /\w/.test(before) && /\w/.test(after))) continue;
+    // Emphasis may surround a link or be inside its label, but cannot cross it.
+    const index = open.findLastIndex(item => item.marker === marker || item.marker === "[");
+    if (marker !== "[" && open[index]?.marker === marker && !/\s/.test(before)) {
+      wrap(index, match.index, marker.length === 2 ? "strong" : "em");
+    } else if (open.length < 16 && (marker === "[" || !/\s/.test(after))) {
+      // Bound the depth of the token tree rendered below.
+      open.push({ marker, start: match.index, first: spans.length });
+    }
+  }
+  return collect(0, 0, text.length);
 }
 
 // Split on unescaped pipes, including optional leading/trailing borders.
@@ -165,27 +211,30 @@ export async function copyText(text) {
 export function renderMarkdown(source, { previewFences = true, renderMermaidPreview = createMermaidPreview, onFileDownload, onFilePreview } = {}) {
   const root = element("div", "markdown");
   function inline(parent, text) {
-    for (const token of inlineTokens(text)) {
+    appendTokens(parent, inlineTokens(text), onFilePreview || onFileDownload);
+  }
+  function appendTokens(parent, tokens, fileAction) {
+    for (const token of tokens) {
       if (token.type === "text") { parent.append(document.createTextNode(token.text)); continue; }
-      const fileAction = onFilePreview || onFileDownload;
       const filePath = fileAction && (token.type === "a"
         ? localDownloadPath(token.href, { encoded: true, explicit: true })
         : token.type === "code" ? localDownloadPath(token.text) : null);
+      const child = element(filePath ? "button" : token.type);
       if (filePath) {
         const actionLabel = onFilePreview ? "Preview" : "Download";
-        const button = element("button", onFilePreview ? "file-preview-button" : "file-download");
-        button.type = "button";
-        button.title = `${actionLabel} workspace file: ${filePath} (maximum 16 MiB)`;
-        button.setAttribute("aria-label", `${actionLabel} ${token.text}`);
-        if (token.type === "code") button.append(element("code", "", token.text));
-        else button.textContent = token.text;
-        button.addEventListener("click", () => fileAction(filePath));
-        parent.append(button);
-      } else {
-        const child = element(token.type, "", token.text);
-        if (token.type === "a") { child.href = token.href; child.target = "_blank"; child.rel = "noopener noreferrer"; }
-        parent.append(child);
+        child.className = onFilePreview ? "file-preview-button" : "file-download";
+        child.type = "button";
+        child.title = `${actionLabel} workspace file: ${filePath} (maximum 16 MiB)`;
+        child.setAttribute("aria-label", `${actionLabel} ${token.text}`);
+        child.addEventListener("click", () => fileAction(filePath));
+      } else if (token.type === "a") {
+        child.href = token.href; child.target = "_blank"; child.rel = "noopener noreferrer";
       }
+      // A code-formatted label belongs to the link, not a separate file action.
+      if (token.children) appendTokens(child, token.children, token.type === "a" ? null : fileAction);
+      else if (filePath && token.type === "code") child.append(element("code", "", token.text));
+      else child.textContent = token.text;
+      parent.append(child);
     }
   }
   for (const block of markdownBlocks(source)) {

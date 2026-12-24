@@ -69,6 +69,17 @@ test("inline formatting is limited to explicit safe token types", () => {
   assert.deepEqual(inlineTokens(null), []);
 });
 
+test("link labels allow brackets in code, but never wrap other links", () => {
+  const tokens = inlineTokens("array_item [`a[0]`](https://host/a_b) [outer [inner](https://host)](https://other)");
+  assert.deepEqual(tokens, [
+    { type: "text", text: "array_item " },
+    { type: "a", text: "a[0]", href: "https://host/a_b", children: [{ type: "code", text: "a[0]" }] },
+    { type: "text", text: " [outer " },
+    { type: "a", text: "inner", href: "https://host" },
+    { type: "text", text: "](https://other)" },
+  ]);
+});
+
 test("untrusted links reject executable schemes and control-character obfuscation", () => {
   for (const value of ["javascript:alert(1)", "JaVaScRiPt:evil", "data:text/html,evil", "vbscript:evil", "file:///etc/passwd", "blob:https://example.com/x", "java\nscript:evil", "\tjavascript:evil", "https://example.com/ bad", "https://example.com/\0bad"]) assert.equal(safeHref(value), null, value);
   for (const value of ["https://example.com/a?b=c&d=e", "http://100.64.1.2", "/docs", "./file", "#heading", "mailto:user@example.com"]) assert.equal(safeHref(value), value);

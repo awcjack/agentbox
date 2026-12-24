@@ -22,6 +22,47 @@ function fixture(run) {
   try { run(); } finally { globalThis.document = previous; }
 }
 
+test("commit links retain code labels with and without surrounding emphasis", () => fixture(() => {
+  const href = "https://github.com/awcjack/nix-config/commit/626c0b5";
+  for (const marker of ["", "**", "__", "*", "_"]) {
+    const source = `${marker}[\`626c0b5\`](${href})${marker} — \`fix(darwin)\``;
+    const paragraph = renderMarkdown(source).children[0];
+    const first = paragraph.children[0];
+    if (marker) assert.equal(first.tag, marker.length === 2 ? "strong" : "em");
+    const link = marker ? first.children[0] : first;
+    assert.equal(link.tag, "a");
+    assert.equal(link.href, href);
+    assert.equal(link.target, "_blank");
+    assert.equal(link.rel, "noopener noreferrer");
+    assert.deepEqual(link.children.map(node => [node.tag, node.textContent]), [["code", "626c0b5"]]);
+    assert.equal(paragraph.children.at(-1).textContent, "fix(darwin)");
+  }
+}));
+
+test("formatted file labels never create a second action inside a link or button", () => fixture(() => {
+  const clicked = [];
+  const source = '**[see _`README.md`_](https://host/a_b)** [**`README.md`**](docs/actual.md) *`other.md`*';
+  const nodes = all(renderMarkdown(source, { onFilePreview: path => clicked.push(path) }));
+  const links = nodes.filter(node => node.tag === "a");
+  assert.deepEqual(links.map(link => link.href), ["https://host/a_b"]);
+  assert.deepEqual(all(links[0]).map(node => node.tag), ["a", "#text", "em", "code"]);
+  const buttons = nodes.filter(node => node.tag === "button");
+  assert.deepEqual(buttons.map(node => node.attributes["aria-label"]), ["Preview README.md", "Preview other.md"]);
+  assert.deepEqual(all(buttons[0]).map(node => node.tag), ["button", "strong", "code"]);
+  buttons.forEach(node => node.handlers.click());
+  assert.deepEqual(clicked, ["docs/actual.md", "other.md"]);
+}));
+
+test("nested formatting protects destinations, literal code, and rejected links", () => fixture(() => {
+  const source = '_[**docs**](https://host/a_b(1))_ **``[`literal`](https://host)``** **[`bad.md`](javascript:alert(1))**';
+  const nodes = all(renderMarkdown(source, { onFileDownload() {} }));
+  assert.deepEqual(nodes.filter(node => node.tag === "a").map(node => node.href), ["https://host/a_b(1)"]);
+  assert.ok(nodes.some(node => node.tag === "strong" && node.textContent === "docs"));
+  assert.ok(nodes.some(node => node.tag === "code" && node.textContent === "[`literal`](https://host)"));
+  assert.ok(nodes.some(node => node.textContent === "[`bad.md`](javascript:alert(1))"));
+  assert.ok(!nodes.some(node => node.tag === "button"));
+}));
+
 test("table document labels download their own file in place, without a six-file cap", () => fixture(() => {
   const clicked = [];
   const source = "| Document | Contents |\n|---|---|\n" + Array.from({ length: 12 }, (_, i) =>
@@ -123,6 +164,8 @@ for (const withDownload of [false, true]) {
 
 test("balanced destinations preserve external URLs and incomplete links remain visible", () => {
   assert.deepEqual(inlineTokens('[Web](https://host/report(1).zip)'), [{ type: "a", text: "Web", href: "https://host/report(1).zip" }]);
-  assert.deepEqual(inlineTokens('[still streaming](docs/report'), [{ type: "text", text: "[still streaming](docs/report" }]);
+  for (const text of ["[still streaming](docs/report", "**[`README.md`](https://host"]) {
+    assert.deepEqual(inlineTokens(text), [{ type: "text", text }]);
+  }
   assert.deepEqual(inlineTokens('[bad](javascript:alert(1))'), [{ type: "text", text: "[bad](javascript:alert(1))" }]);
 });
