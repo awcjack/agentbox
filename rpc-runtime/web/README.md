@@ -251,8 +251,11 @@ sidebar preferences and model visibility remain available in the modal.
   contain spaces. Paths are not checked for existence until clicked. Rendering
   never fetches or downloads files; local controls use the authenticated API
   transport, never bearer-bearing links. The server limits files to **16 MiB**,
-  rejects symlinks and paths outside the workspace, and does not support private
-  `/tmp` files. No model prompt is sent and no workspace file is changed.
+  rejects symlinks and does not support private `/tmp` files. Besides workspace
+  files, sandboxed sessions can preview their own temporary `/mnt/data` outputs.
+  For `![Updated Email Outbox](sandbox:/mnt/data/email-outbox.png)`, click
+  **Updated Email Outbox** to see the image. A missing file must be regenerated.
+  No model prompt is sent and no workspace file is changed.
   Switching sessions/conversations or logging out before the response arrives
   discards the pending save. Errors appear in the workspace notice. Files are
   saved as binary attachments through temporary, revoked Blob URLs and may contain

@@ -4,6 +4,12 @@ export const MAX_DOWNLOAD_BYTES = 16 * 1024 * 1024;
 export function localDownloadPath(value, { encoded = false, explicit = false } = {}) {
   if (typeof value !== "string") return null;
   let path = value.trim();
+  // sandbox: is a local file reference, never a browser URL. Accept only
+  // absolute paths without an authority, and decode the URL exactly once.
+  if (/^sandbox:\/(?!\/)/i.test(path)) {
+    path = path.slice("sandbox:".length);
+    encoded = true;
+  }
   if (encoded) {
     // URL fragments/query strings are not part of the filename; percent-encoded
     // literal # and ? characters still survive decoding below.

@@ -88,6 +88,24 @@ test("encoded spaces, angle paths, escaped spaces, parentheses and line anchors 
   assert.deepEqual(clicked, ["reports/final draft.csv", "reports/annual report.pdf", "out/report(1).zip", "out/my file.txt", "out/a.zip"]);
 }));
 
+test("sandbox image and file links preview only on click, never through browser URLs", () => fixture(() => {
+  const clicked = [];
+  const image = "![Updated Email Outbox](sandbox:/mnt/data/email-outbox.png)";
+  const source = `${image} [**Report**](sandbox:/mnt/data/final%20draft.pdf#page=1) ![](sandbox:/mnt/data/chart.png) ![Screenshot](sandbox:/workspace/project/view.png)`;
+  const nodes = all(renderMarkdown(source, { onFilePreview: path => clicked.push(path) }));
+  assert.deepEqual(clicked, []);
+  assert.ok(!nodes.some(node => node.tag === "a" || node.tag === "img" || node.textContent === "!"));
+  const buttons = nodes.filter(node => node.className === "file-preview-button");
+  assert.deepEqual(buttons.map(node => node.attributes["aria-label"]), ["Preview Updated Email Outbox", "Preview Report", "Preview chart.png", "Preview Screenshot"]);
+  buttons.forEach(node => node.handlers.click());
+  assert.deepEqual(clicked, ["/mnt/data/email-outbox.png", "/mnt/data/final draft.pdf", "/mnt/data/chart.png", "/workspace/project/view.png"]);
+  assert.ok(all(renderMarkdown(image)).some(node => node.textContent === image), "without file actions, leave the Markdown literal");
+  for (const target of ["sandbox://host/file", "sandbox:relative", "sandbox:/%2Fevil/file", "sandbox:/mnt/data/%00", "sandbox:/mnt/data/bad%ZZ"]) {
+    const invalid = all(renderMarkdown(`![no](${target})`, { onFilePreview() {} }));
+    assert.ok(!invalid.some(node => ["img", "a", "button"].includes(node.tag)), target);
+  }
+}));
+
 test("ordinary URLs and anchors stay links, unsafe schemes stay text", () => fixture(() => {
   const clicked = [];
   const source = '[Web](https://host/docs/file.zip) [CDN](//host/file.zip) [Email](mailto:user@example.com) [Section](#part) [bad](javascript:alert(1)) [bad](file:///etc/passwd) [bad](data:text/html,evil)';

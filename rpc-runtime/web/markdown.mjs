@@ -32,7 +32,7 @@ function linkDestination(text, start) {
 
 // Only commit matched spans. Unmatched delimiters (including streamed input)
 // remain in the text between spans. Code and link destinations are opaque.
-export function inlineTokens(text) {
+export function inlineTokens(text, { fileActions = false } = {}) {
   text = String(text ?? "");
   const spans = [];
   let open = [];
@@ -47,16 +47,15 @@ export function inlineTokens(text) {
     if (start < end) tokens.push({ type: "text", text: text.slice(start, end) });
     return tokens;
   }
-  function wrap(index, contentEnd, type, href) {
+  function wrap(index, contentEnd, type, attributes, image = false) {
     const { marker, first, start } = open[index];
     open.length = index;
     const children = collect(first, start + marker.length, contentEnd);
-    const label = children.map(child => child.text).join("");
-    let token = { type, text: label };
+    const label = children.map(child => child.text).join("") || attributes?.path?.split("/").pop() || "";
+    let token = { type, text: label, ...attributes };
     if (children.some(child => child.type !== "text")) token.children = children;
-    if (href) token.href = href;
     if (marker.length === 3) token = { type: "strong", text: label, children: [token] };
-    spans.push({ start, end: pattern.lastIndex, token });
+    spans.push({ start: image ? start - 1 : start, end: pattern.lastIndex, token });
   }
   for (let match; (match = pattern.exec(text));) {
     const [marker, ticks, code] = match;
@@ -69,20 +68,25 @@ export function inlineTokens(text) {
       const index = open.findLastIndex(item => item.marker === "[");
       if (index < 0) continue;
       const { start, first } = open[index];
-      if (after !== "(" || match.index === start + 1 || text.slice(start, match.index).includes("\n")) {
+      const image = text[start - 1] === "!";
+      if (after !== "(" || text.slice(start, match.index).includes("\n")) {
         open.splice(index, 1);
         continue;
       }
       const destination = linkDestination(text, pattern.lastIndex + 1);
+      // File tokens can only become buttons. Never add sandbox: to safeHref
+      // or fetch an image while rendering untrusted assistant Markdown.
+      const path = fileActions && destination && localDownloadPath(destination.href, { encoded: true, explicit: true });
       const href = destination && safeHref(destination.href);
       if (destination) pattern.lastIndex = destination.end;
-      if (!href) {
+      if ((!path && !href) || (match.index === start + 1 && !(image && path))) {
         // Keep rejected or still-streaming links literal, including the label.
         spans.length = first;
         open.length = index;
         continue;
       }
-      wrap(index, match.index, "a", href);
+      if (path) wrap(index, match.index, "file", { path }, image);
+      else wrap(index, match.index, "a", { href });
       open = open.filter(item => item.marker !== "["); // Never nest anchors.
       continue;
     }
@@ -211,13 +215,13 @@ export async function copyText(text) {
 export function renderMarkdown(source, { previewFences = true, renderMermaidPreview = createMermaidPreview, onFileDownload, onFilePreview } = {}) {
   const root = element("div", "markdown");
   function inline(parent, text) {
-    appendTokens(parent, inlineTokens(text), onFilePreview || onFileDownload);
+    const fileAction = onFilePreview || onFileDownload;
+    appendTokens(parent, inlineTokens(text, { fileActions: Boolean(fileAction) }), fileAction);
   }
   function appendTokens(parent, tokens, fileAction) {
     for (const token of tokens) {
       if (token.type === "text") { parent.append(document.createTextNode(token.text)); continue; }
-      const filePath = fileAction && (token.type === "a"
-        ? localDownloadPath(token.href, { encoded: true, explicit: true })
+      const filePath = fileAction && (token.type === "file" ? token.path
         : token.type === "code" ? localDownloadPath(token.text) : null);
       const child = element(filePath ? "button" : token.type);
       if (filePath) {
@@ -231,7 +235,7 @@ export function renderMarkdown(source, { previewFences = true, renderMermaidPrev
         child.href = token.href; child.target = "_blank"; child.rel = "noopener noreferrer";
       }
       // A code-formatted label belongs to the link, not a separate file action.
-      if (token.children) appendTokens(child, token.children, token.type === "a" ? null : fileAction);
+      if (token.children) appendTokens(child, token.children, token.type === "a" || filePath ? null : fileAction);
       else if (filePath && token.type === "code") child.append(element("code", "", token.text));
       else child.textContent = token.text;
       parent.append(child);

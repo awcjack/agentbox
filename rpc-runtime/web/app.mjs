@@ -2043,7 +2043,7 @@ $("export-conversation").before(openFileButton);
 openFileButton.addEventListener("click", () => {
   const ctx = current;
   if (!canDownloadFile(ctx) || ctx.record.downloading) return;
-  const filePath = window.prompt("Preview or download workspace file (maximum 16 MiB). Enter a relative or absolute workspace path. Symlinks and private /tmp files are not supported:");
+  const filePath = window.prompt("Preview or download a file (maximum 16 MiB). Enter a workspace path or a sandbox output path under /mnt/data. Symlinks and private /tmp files are not supported:");
   if (filePath?.trim()) downloadWorkspaceFile(ctx, filePath.trim(), { preview: true });
 });
 $("copy-context-file").addEventListener("click", async () => {
