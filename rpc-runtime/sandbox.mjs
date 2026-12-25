@@ -15,6 +15,7 @@ const optionalReadOnly = [
   "/etc/passwd", "/etc/group", "/etc/localtime",
   "/etc/pi", "/etc/agentbox",
 ];
+export const SANDBOX_OUTPUT_PATH = "/mnt/data";
 const managedGitConfig = "/home/agent/.gitconfig";
 const forwardedAgentSocket = "/run/pi-ssh-agent.sock";
 const forwardedKnownHosts = "/home/agent/.ssh/known_hosts";
@@ -111,7 +112,7 @@ function canonical(path, label) {
 }
 
 function restricted(path, label) {
-  if (broadPaths.has(path) || overlaps(path, forwardedAgentSocket) || overlaps(path, "/home/agent/.ssh") || overlaps(path, managedGitConfig) || path.startsWith(`${managedGitConfig}.`) || overlaps(path, seedDir) || configNames.some((name) => overlaps(path, `${agentHome}/${name}`) || path.startsWith(`${agentHome}/${name}.`)) || ["/proc", "/dev", "/sys", "/etc", "/nix", "/usr", "/bin", "/sbin", "/lib", "/lib64"].some((root) => contains(root, path))) {
+  if (broadPaths.has(path) || overlaps(path, SANDBOX_OUTPUT_PATH) || overlaps(path, forwardedAgentSocket) || overlaps(path, "/home/agent/.ssh") || overlaps(path, managedGitConfig) || path.startsWith(`${managedGitConfig}.`) || overlaps(path, seedDir) || configNames.some((name) => overlaps(path, `${agentHome}/${name}`) || path.startsWith(`${agentHome}/${name}.`)) || ["/proc", "/dev", "/sys", "/etc", "/nix", "/usr", "/bin", "/sbin", "/lib", "/lib64"].some((root) => contains(root, path))) {
     throw new Error(`sandbox ${label} is too broad or reserved: ${path}`);
   }
 }
@@ -122,7 +123,7 @@ function restricted(path, label) {
  * As with all pathname-based mounts, trusted host administrators must not rename
  * or replace these directories between validation and exec (TOCTOU).
  */
-export function buildSandboxLaunch({ executable, args, profile, sandbox, browserRpcFd, postRpcFd, defaultsRpcFd, seedCatalog }, { nixStoreMounts = nixBuildStoreMounts } = {}) {
+export function buildSandboxLaunch({ executable, args, profile, sandbox, outputDir, browserRpcFd, postRpcFd, defaultsRpcFd, seedCatalog }, { nixStoreMounts = nixBuildStoreMounts } = {}) {
   // Never accept arbitrary descriptor ranges: fd 3 is the sole private bridge.
   if (browserRpcFd !== undefined && browserRpcFd !== 3) throw new Error("sandbox browserRpcFd must be 3");
   if (postRpcFd !== undefined && postRpcFd !== 5) throw new Error("sandbox postRpcFd must be 5");
@@ -135,6 +136,7 @@ export function buildSandboxLaunch({ executable, args, profile, sandbox, browser
   if (profile?.sshAgentForwarding && !sandbox?.enable) throw new Error("SSH agent forwarding requires the filesystem sandbox");
   if (sandbox?.nixBuilds !== undefined && typeof sandbox.nixBuilds !== "boolean") throw new Error("sandbox nixBuilds must be a boolean");
   if (sandbox?.nixBuilds && !sandbox.enable) throw new Error("sandbox nixBuilds requires filesystem sandboxing");
+  if (outputDir !== undefined && !sandbox?.enable) throw new Error("sandbox output requires filesystem isolation");
   if (!sandbox?.enable) return { executable, args };
   if (process.platform !== "linux") throw new Error("Pi RPC sandbox requires Linux bubblewrap");
   absolute(sandbox.executable, "executable");
@@ -152,6 +154,9 @@ export function buildSandboxLaunch({ executable, args, profile, sandbox, browser
   const readWrite = sandbox.readWritePaths ?? [];
   if (!Array.isArray(readOnly) || !Array.isArray(readWrite)) throw new Error("sandbox extra paths must be arrays");
   const extras = [...readOnly.map((path) => ["--ro-bind", path]), ...readWrite.map((path) => ["--bind", path])];
+  // Only the supervisor can remap a source. Validate it like any writable
+  // extra, and reserve its guest destination against overlapping grants.
+  if (outputDir !== undefined) extras.push(["--bind", outputDir, SANDBOX_OUTPUT_PATH]);
   for (const [flag, path] of extras) {
     canonical(path, "extra path");
     restricted(path, "extra path");
@@ -264,7 +269,7 @@ export function buildSandboxLaunch({ executable, args, profile, sandbox, browser
   if (seedCatalog) launchArgs.push("--file", "7", `${seedDir}/models-store.json`);
   launchArgs.push(...managedGitConfigMount(), ...sshArgs);
   launchArgs.push("--bind", cwd, cwd, "--bind", sessionDir, sessionDir);
-  for (const [flag, path] of extras) launchArgs.push(flag, path, path);
+  for (const [flag, path, destination = path] of extras) launchArgs.push(flag, path, destination);
   // -p prevents BASH_ENV/ENV and imported shell functions from running before
   // this trusted bootstrap, even if configured child environment contains them.
   launchArgs.push(

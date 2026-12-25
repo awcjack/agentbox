@@ -2437,8 +2437,8 @@ test("uploads enforce auth, identity, profile, bounds and generated private path
   assert.equal((await fetch(`${baseUrl}/attachments.mjs`)).status, 200);
 });
 
-test("sandbox uploads land in a private read-only mount reused only on resume", { skip: process.platform !== "linux" }, async (t) => {
-  const root = await mkdtemp(join(tmpdir(), "pi-sandbox-uploads-"));
+async function sandboxFilesFixture(t) {
+  const root = await mkdtemp(join(tmpdir(), "pi-sandbox-files-"));
   const previous = process.env.TMPDIR;
   process.env.TMPDIR = root;
   t.after(async () => {
@@ -2449,7 +2449,55 @@ test("sandbox uploads land in a private read-only mount reused only on resume", 
   const cwd = join(root, "project"), sessionDir = join(root, "history");
   await mkdir(cwd);
   const settings = config({ profiles: { default: { cwd, sessionDir } }, sandbox: { enable: true, executable: "/bin/bwrap" } });
-  const { baseUrl, spawns, children } = await fixture(t, settings, { realpath: sandboxRealpath });
+  return { root, cwd, sessionDir, ...await fixture(t, settings, { realpath: sandboxRealpath }) };
+}
+
+test("sandbox /mnt/data is a private writable output mount with exact, conversation-bound downloads", { skip: process.platform !== "linux" }, async (t) => {
+  const { root, cwd, sessionDir, baseUrl, spawns, children } = await sandboxFilesFixture(t);
+  const id = await createSession(baseUrl), other = await createSession(baseUrl);
+  const output = ({ args }) => {
+    const i = args.indexOf("/mnt/data");
+    assert.equal(args[i - 2], "--bind");
+    return args[i - 1];
+  };
+  const mount = output(spawns[0]);
+  assert.equal(join(mount, ".."), root);
+  assert.equal((await stat(mount)).mode & 0o777, 0o700);
+  assert.notEqual(mount, output(spawns[1]));
+  assert.ok(!spawns[1].args.includes(mount));
+  const download = (session, path, nativeId = session) => request(baseUrl, `/v1/sessions/${session}/downloads`, {
+    method: "POST", headers: { "X-Pi-Session-Id": nativeId }, body: { path },
+  });
+  const path = "/mnt/data/email-outbox.png";
+  await writeFile(join(mount, "email-outbox.png"), "picture");
+  const result = await download(id, path);
+  assert.equal(result.response.status, 200);
+  assert.equal(result.body.filename, "email-outbox.png");
+  assert.equal(Buffer.from(result.body.data, "base64").toString(), "picture");
+  assert.equal((await download(other, path)).response.status, 404);
+  assert.equal((await download(id, path, other)).response.status, 409);
+  await symlink(cwd, join(mount, "alias"));
+  for (const forbidden of ["/mnt/data/../project/file", "/mnt/data/alias/file", "/mnt/data-other/file", join(mount, "email-outbox.png")]) {
+    assert.equal((await download(id, forbidden)).response.status, 403, forbidden);
+  }
+  await mkdir(join(mount, "repo/.git"), { recursive: true });
+  await writeFile(join(mount, "repo/result"), "nested");
+  assert.equal((await download(id, "/mnt/data/result")).response.status, 404);
+  assert.equal((await download(id, "/mnt/data/repo/result")).response.status, 200);
+  children[0].output({ type: "response", command: "get_state", success: true, data: { sessionId: RESUME_ID } });
+  assert.equal((await download(id, path, RESUME_ID)).response.status, 409);
+  children[0].kill("SIGTERM");
+  await writeFile(join(sessionDir, `${id}.jsonl`), JSON.stringify({ type: "session", id, cwd }) + "\n");
+  const resumed = await createSession(baseUrl, { profile: "default", resume: id });
+  assert.equal(output(spawns[2]), mount);
+  assert.equal((await download(resumed, path, id)).response.status, 200);
+  await rename(mount, `${mount}-old`);
+  await mkdir(mount, { mode: 0o700 });
+  assert.equal((await download(resumed, path, id)).response.status, 503);
+});
+
+test("sandbox uploads land in a private read-only mount reused only on resume", { skip: process.platform !== "linux" }, async (t) => {
+  const { root, cwd, sessionDir, baseUrl, spawns, children } = await sandboxFilesFixture(t);
   const id = await createSession(baseUrl);
   await createSession(baseUrl);
   const upload = (nativeId = id) => request(baseUrl, `/v1/sessions/${id}/uploads`, {

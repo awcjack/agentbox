@@ -151,7 +151,7 @@ async function openCheckoutFile(root, inside) {
   }
 }
 
-export async function readWorkspaceDownload(cwd, path) {
+export async function readWorkspaceDownload(cwd, path, outputMount) {
   const { root, inside, filename } = downloadParts(cwd, path);
   // Node has no portable openat(2). Do NOT replace this with realpath + open:
   // an intermediate directory can become a symlink between those operations.
@@ -159,12 +159,15 @@ export async function readWorkspaceDownload(cwd, path) {
   if (process.platform !== "linux" || !constants.O_NOFOLLOW || !constants.O_DIRECTORY) throw unavailable();
   let directory, file;
   try {
-    directory = await openWorkspaceRoot(root);
+    // For /mnt/data, confine the guest path above, then pin and verify the
+    // launch directory itself. Never resolve the guest path on the host.
+    directory = await openWorkspaceRoot(outputMount?.path ?? root);
+    if (outputMount && !outputMount.matches(await directory.stat())) throw unavailable();
     try { file = await openFileAt(directory, inside); }
     catch (error) {
       // Explicit absolute paths are exact. Only a missing relative path permits
       // fallback; never retry forbidden, oversized, or otherwise invalid files.
-      if (error?.code !== "ENOENT" || isAbsolute(path)) throw error;
+      if (error?.code !== "ENOENT" || outputMount || isAbsolute(path)) throw error;
       file = await openCheckoutFile(directory, inside);
     }
     const bytes = await readBoundedFile(file);
@@ -172,7 +175,10 @@ export async function readWorkspaceDownload(cwd, path) {
   } catch (error) {
     if (error instanceof DownloadError) throw error;
     // Never propagate OS messages: they can include private host paths.
-    if (error?.code === "ENOENT") throw notFound();
+    if (error?.code === "ENOENT") {
+      if (outputMount) throw new DownloadError(404, "download_not_found", "Sandbox output unavailable. Ask the agent to recreate the file in /mnt/data.");
+      throw notFound();
+    }
     if (["ELOOP", "ENOTDIR", "EACCES", "EPERM", "ENXIO", "ENODEV"].includes(error?.code)) throw forbidden();
     throw unavailable();
   } finally {

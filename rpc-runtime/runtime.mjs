@@ -9,7 +9,7 @@ import { normalize as normalizePath } from "node:path";
 import { normalizeSessionFolder, sessionFolderDirectory, writeSessionFolder, listSessionFolders, deleteSessionFolder, sessionFolderMatches, archiveHistory, listHistory, moveHistorySession, resolveHistorySession, rebaseHistorySession, createConversationHistory, ConversationHistoryError, conversationBranch, conversationDraft, NATIVE_SESSION_ID_RE } from "./history.mjs";
 import { isDeepStrictEqual } from "node:util";
 import { browseFolders, containsFolder, selectFolder } from "./folders.mjs";
-import { buildSandboxLaunch } from "./sandbox.mjs";
+import { buildSandboxLaunch, SANDBOX_OUTPUT_PATH } from "./sandbox.mjs";
 import { DownloadError, readWorkspaceDownload } from "./downloads.mjs";
 import { createBrowserClient } from "./browser-channel.mjs";
 import { createEvidenceStore } from "./browser-evidence.mjs";
@@ -853,29 +853,29 @@ function safeWrite(stream, object) {
   stream.write(`${data}\n`);
 }
 
-// Pi has a private /tmp. Bind only this conversation's inbox, not the
-// supervisor's temp directory. Use the launch identity (never child-reported
-// get_state data) so resuming the same history can see earlier uploads.
-function sandboxUploads(profileName, sessionDir, nativeId) {
+// Keep read-only uploads and writable outputs separate. Scope both to the
+// launch identity, never child-reported get_state data, including on resume.
+function sandboxStorage(kind, profileName, sessionDir, nativeId) {
   const scope = createHash("sha256").update(JSON.stringify([profileName, sessionDir, nativeId.toLowerCase()])).digest("hex");
-  const path = join(realpathSync(tmpdir()), `pi-uploads-${scope}`);
+  const path = join(realpathSync(tmpdir()), `pi-${kind}s-${scope}`);
   try { mkdirSync(path, { mode: 0o700 }); }
   catch (error) { if (error.code !== "EEXIST") throw error; }
   const info = lstatSync(path);
   if (!info.isDirectory() || info.uid !== process.geteuid() || (info.mode & 0o777) !== 0o700) {
-    throw new Error("sandbox upload storage must be a private, runtime-owned directory");
+    throw new Error(`sandbox ${kind} storage must be a private, runtime-owned directory`);
   }
+  const matches = current => current && current.dev === info.dev && current.ino === info.ino && current.mode === info.mode && current.uid === info.uid;
   return {
-    path,
+    path, matches,
     validate(currentId) {
       if (currentId.toLowerCase() !== nativeId.toLowerCase()) {
-        throw new HttpError(409, "conversation_stale", "Restart the changed conversation before uploading.");
+        throw new HttpError(409, "conversation_stale", "Restart the changed conversation before transferring files.");
       }
       // Temp cleaners can remove or replace a path while bwrap still has the
       // old directory mounted. Never acknowledge a write to its replacement.
       const current = lstatSync(path, { throwIfNoEntry: false });
-      if (!current || current.dev !== info.dev || current.ino !== info.ino || current.mode !== info.mode || current.uid !== info.uid) {
-        throw new HttpError(503, "upload_unavailable", "Upload storage changed; restart the session before uploading.");
+      if (!matches(current)) {
+        throw new HttpError(503, kind === "upload" ? "upload_unavailable" : "download_unavailable", "File storage changed; restart the session before transferring files.");
       }
     },
   };
@@ -936,7 +936,8 @@ class Session extends EventEmitter {
     let sandbox = config.sandbox;
     if (sandbox.enable) {
       mkdirSync(profile.sessionDir, { recursive: true, mode: 0o700 });
-      this.uploads = sandboxUploads(profileName, profile.sessionDir, this.nativeSessionId);
+      this.uploads = sandboxStorage("upload", profileName, profile.sessionDir, this.nativeSessionId);
+      this.outputs = sandboxStorage("output", profileName, profile.sessionDir, this.nativeSessionId);
       sandbox = { ...sandbox, readOnlyPaths: [...sandbox.readOnlyPaths, this.uploads.path] };
     }
     const browserRpcFd = config.browserEnabled ? 3 : undefined;
@@ -948,7 +949,7 @@ class Session extends EventEmitter {
     const postSessionId = resume ?? id;
     const catalog = sandbox.enable && profile.env.PI_OFFLINE === undefined && !args.includes("--offline")
       ? config.publicCatalog?.seed() : undefined;
-    const launch = buildSandboxLaunch({ sandbox, profile, executable: config.executable, args, browserRpcFd, postRpcFd, defaultsRpcFd, seedCatalog: Boolean(catalog) });
+    const launch = buildSandboxLaunch({ sandbox, profile, outputDir: this.outputs?.path, executable: config.executable, args, browserRpcFd, postRpcFd, defaultsRpcFd, seedCatalog: Boolean(catalog) });
     const env = { ...SAFE_CHILD_ENV, ...profile.env, PI_AGENTBOX_RPC: "1" };
     delete env[PROJECT_MCP_ENV];
     if (hiddenMcp.length) env[PROJECT_MCP_ENV] = JSON.stringify(hiddenMcp);
@@ -2510,8 +2511,10 @@ export function createRuntime(runtimeConfig, dependencies = {}) {
         if (!body || typeof body !== "object" || Array.isArray(body) || Object.keys(body).length !== 1 || typeof body.path !== "string") {
           throw new HttpError(400, "invalid_download", "Download requires exactly {path: string}");
         }
+        const output = body.path.startsWith(`${SANDBOX_OUTPUT_PATH}/`) ? session.outputs : undefined;
+        output?.validate(nativeSessionId);
         let result;
-        try { result = await readWorkspaceDownload(session.profile.cwd, body.path); }
+        try { result = await readWorkspaceDownload(output ? SANDBOX_OUTPUT_PATH : session.profile.cwd, body.path, output); }
         catch (error) {
           if (error instanceof DownloadError) throw new HttpError(error.status, error.code, error.message);
           throw new HttpError(503, "download_unavailable", "Secure workspace downloads are unavailable");
@@ -2519,6 +2522,7 @@ export function createRuntime(runtimeConfig, dependencies = {}) {
         // No headers or bytes are sent until the complete bounded read and a
         // second identity/lifecycle check have succeeded.
         validate();
+        output?.validate(nativeSessionId);
         session.touch();
         return json(response, 200, { ...result, nativeSessionId });
       }

@@ -1692,8 +1692,9 @@ in
             default = true;
             description = ''
               Enforce Linux Bubblewrap filesystem isolation for every RPC session.
-              Only its canonical profile cwd and sessionDir are mounted writable,
-              alongside private temporary storage and read-only runtime files.
+              Writable mounts include the canonical profile cwd, sessionDir and
+              private conversation output directory at /mnt/data. Runtime files
+              are read-only; temporary storage is private.
               Fails closed when namespaces are unavailable; never falls back to
               an unsandboxed launch. Networking is inherited. Does not sandbox
               separately launched interactive Pi processes or external MCP services.
@@ -1887,8 +1888,8 @@ in
               Previously registered profiles remain until restart even if their
               directories disappear. This is workspace selection. With
               piRpcApi.sandbox.enable, each session's filesystem is restricted to
-              the selected cwd, sessionDir, runtime files, and explicit extra
-              mounts. Otherwise profiles provide soft selection only and share
+              the selected cwd, sessionDir, private conversation storage, runtime
+              files, and explicit extra mounts. Otherwise profiles share
               the container filesystem.
             '';
           };

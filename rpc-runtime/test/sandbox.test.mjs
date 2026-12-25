@@ -33,6 +33,16 @@ test("enabled sandbox refuses unsupported platforms", { skip: process.platform =
   assert.throws(() => buildSandboxLaunch({ sandbox: { enable: true } }), /requires Linux/);
 });
 
+enabledTest("output mount follows writable source restrictions and cannot alias another mount", (t) => {
+  const input = fixture(t);
+  const outputDir = join(input.root, "extra-rw");
+  const result = buildSandboxLaunch({ ...input, outputDir });
+  assert.deepEqual(mounts(result.args, "--bind").at(-1), [outputDir, "/mnt/data"]);
+  assert.throws(() => buildSandboxLaunch({ ...input, outputDir, sandbox: { enable: false } }), /requires filesystem isolation/);
+  assert.throws(() => buildSandboxLaunch({ ...input, outputDir: input.profile.cwd }), /overlap/);
+  assert.throws(() => buildSandboxLaunch({ ...input, outputDir, sandbox: { ...input.sandbox, readOnlyPaths: [outputDir] } }), /overlap/);
+});
+
 enabledTest("uses isolated namespaces, private runtime trees, and only two default RW mounts", (t) => {
   const input = fixture(t);
   const result = buildSandboxLaunch(input);
@@ -299,6 +309,7 @@ enabledTest("bubblewrap integration: sibling files/symlink escape hidden, projec
   const readonly = join(input.root, "extra-ro");
   writeFileSync(join(readonly, "marker"), "unchanged");
   input.sandbox.readOnlyPaths = [readonly];
+  input.outputDir = join(input.root, "extra-rw");
   symlinkSync(join(input.root, "sibling"), join(input.profile.cwd, "escape"));
   // Probe the same launch, not an unrestricted host-root bind. Sandboxed Nix
   // builders often prohibit nested user namespaces even when bwrap is installed.
@@ -309,6 +320,7 @@ enabledTest("bubblewrap integration: sibling files/symlink escape hidden, projec
   }
   assert.equal(probe.status, 0, probe.stderr || probe.error?.message);
   input.args = ["-peu", "-c", `test ! -e "$1"; test ! -e escape/fixture-secret; test ! -e /dev/sda; printf project > written; printf session > "$2/written"; ! printf changed > "$3/marker"; test ! -e /home/agent/.ssh
+printf output > /mnt/data/written
 agent=/home/agent/.pi/agent
 test ! -e "$agent/auth.json.lock"
 IFS= read -r initial < "$agent/auth.json" || :
@@ -344,6 +356,7 @@ case "$identity" in 'Sandbox Test <sandbox@example.invalid> '*) ;; *) exit 1 ;; 
   assert.equal(defaults.status, 0, defaults.stderr || defaults.error?.message);
   assert.equal(defaults.output[6], "defaults-bridge");
   assert.equal(defaults.output[7], "");
+  assert.equal(readFileSync(join(input.outputDir, "written"), "utf8"), "output");
   assert.equal(readFileSync(join(input.profile.cwd, "written"), "utf8"), "project");
   assert.equal(readFileSync(join(input.profile.sessionDir, "written"), "utf8"), "session");
   assert.equal(readFileSync(join(readonly, "marker"), "utf8"), "unchanged");
