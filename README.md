@@ -949,6 +949,10 @@ there is no separate UI service, port, or enable option. `agentbox pi-ui` shows
 the chat URL; `agentbox pi-rpc` continues to check `/health/ready`.
 `agentbox pi-web` still refers to the shipped ttyd TUI, not this chat UI. If
 moving RPC to port 4097, set `enablePiWeb = false` to avoid a port collision.
+To [start a supervised session from the command line](rpc-runtime/README.md#start-a-supervised-session-from-the-command-line),
+use the RPC API rather than `agentbox pi`. With RPC filesystem isolation enabled,
+Pi can save outputs in a private `/mnt/data` directory. Click a `sandbox:` file
+link in the chat to [preview or download it](rpc-runtime/README.md#workspace-file-downloads).
 
 RPC is disabled by default and binds to `127.0.0.1` on
 both NixOS and Darwin. Some Darwin Docker runtimes cannot route host requests to

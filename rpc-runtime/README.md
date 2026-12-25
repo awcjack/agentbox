@@ -196,8 +196,9 @@ or credential isolation boundary.
 Agentbox's NixOS and nix-darwin container modules enable
 `settings.piRpcApi.sandbox.enable` by default. Each RPC Pi process starts through
 Linux Bubblewrap, with a fresh mount/PID/user namespace, dropped capabilities,
-private `/tmp`, `/run`, and agent home, and a minimal `/dev`. Only the selected
-profile's canonical `cwd` and `sessionDir` are bound read-write. Required system
+private `/tmp`, `/run`, and agent home, and a minimal `/dev`. The selected
+profile's canonical `cwd` and `sessionDir` and a private conversation output
+directory at `/mnt/data` are bound read-write. Required system
 and managed runtime files are read-only; sibling projects and sibling session
 folders are absent. File tools, extensions, language servers, shell commands,
 and delegated children inherit this boundary. Selecting a subfolder narrows the
@@ -546,6 +547,27 @@ The static UI shell/assets and the two health routes are public; session data
 and all `/v1` routes require `Authorization: Bearer <token>` and the listed scope.
 An Origin header is optional for non-browser callers except browser control
 POSTs; when present, it must exactly match `allowedOrigins`.
+
+### Start a supervised session from the command line
+
+`agentbox pi-rpc` checks readiness; `agentbox pi` opens the separate interactive
+TUI without RPC's per-profile Bubblewrap sandbox. To start the same kind of
+session as the chat UI, call the running supervisor with `sessions:create`.
+Isolation is configured on the server (`piRpcApi.sandbox.enable`), not by the
+request. For example, in Bash on a host that can reach the loopback listener:
+
+```bash
+read -rsp 'RPC bearer token: ' rpc_token; echo
+printf 'Authorization: Bearer %s\n' "$rpc_token" |
+  curl -fsS -H @- --json '{"profile":"default"}' http://127.0.0.1:4098/v1/sessions
+unset rpc_token
+```
+
+Replace `default` with your configured project profile. The response includes
+`session.id` and `session.nativeSessionId`. Open the running session in the chat
+UI or send commands to `POST /v1/sessions/:id/rpc`. This starts a child, not an
+interactive terminal, and does not submit a prompt. To resume saved history,
+include `"resume":"<native UUID>"` in the JSON body.
 
 ### Read-only subagent conversations
 
@@ -1135,8 +1157,20 @@ A successful response is JSON:
 {"data":"<base64>","filename":"report.pdf","mimeType":"application/octet-stream","nativeSessionId":"<native UUID>"}
 ```
 
-Paths may be absolute or relative to **the session's `profile.cwd`**, but their
-normalized target must be a file strictly inside that workspace. Exact workspace
+With filesystem sandboxing, Pi can also write files for the user under
+`/mnt/data`. For example, after writing `/mnt/data/email-outbox.png`, the agent
+can return `![Updated Email Outbox](sandbox:/mnt/data/email-outbox.png)`.
+Click the label to preview the image, then **Download file** to save it. The UI
+strips `sandbox:` and sends the absolute path to the authenticated endpoint;
+rendering a message never fetches a file. The mount is reserved: do not configure
+project, session or extra mounts overlapping `/mnt/data`. Its backing directory
+is private temporary storage scoped like uploads, reused only on resume of the
+same conversation and subject to temporary file cleanup. It is not the host's
+`/mnt/data`. Missing files must be regenerated. Only exact paths are supported
+in this mount, with the same size, file type and symlink checks as workspace files.
+
+Other paths may be absolute or relative to **the session's `profile.cwd`**, but
+their normalized target must be a file strictly inside that workspace. Exact workspace
 paths take precedence. If a **relative** path is missing, the runtime also tries
 that path inside immediate, non-hidden checkout directories with a `.git`
 directory or regular worktree marker file. For example, with cwd
@@ -1153,8 +1187,8 @@ Absolute paths are always exact. Like the file read itself, checkout enumeration
 is not a transactional filesystem snapshot; concurrent workspace changes can
 alter which candidates are observed. Parent traversal outside the workspace,
 arbitrary host paths, and private sandbox `/tmp` paths are not supported. This endpoint does not enter a child process's mount namespace or read
-its `/proc/<pid>/root`. To download sandbox-generated output, write it into the
-shared workspace first. Uploads in runtime temporary storage are not downloadable
+its `/proc/<pid>/root`. To download sandbox-generated output, write it into
+`/mnt/data` or the shared workspace first. Uploads are not downloadable
 through this endpoint either.
 
 All symlinks are denied, including internal symlinks and symlink components in
