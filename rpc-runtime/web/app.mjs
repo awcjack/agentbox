@@ -94,7 +94,8 @@ const projectMcp = mountProjectMcp($, {
   },
 });
 let current = null, sessions = [], profiles = [], history = [], readOnly = false, createDenied = false, createBusy = false;
-let endTarget = null, deleteDenied = false;
+let endTarget = null, deleteDenied = false, purgeDenied = false;
+const historyCursors = new Map();
 let conversationTarget = null, settingsTarget = null;
 let browserPanel = null, browserBinding = null;
 // Recently used panes stay detached and paused until their conversation returns.
@@ -713,22 +714,38 @@ function renderSessions() {
     rename.dataset.sessionKey = `${button.dataset.sessionKey}:rename`;
     rename.disabled = historical || readOnly || session.status !== "running" || !session.nativeSessionId || renaming.has(session.id) || Boolean(records.get(session.id)?.ending);
     rename.addEventListener("click", () => renameSession(session));
+    const pin = element("button", "text-button", session.pinned ? "★" : "☆");
+    pin.title = session.pinned ? "Unpin session" : "Pin session to prevent automatic cleanup";
+    pin.setAttribute("aria-label", `${pin.title}: ${displayTitle(session)}`);
+    pin.setAttribute("aria-pressed", String(Boolean(session.pinned)));
+    pin.dataset.sessionKey = `${button.dataset.sessionKey}:pin`;
+    pin.disabled = readOnly || typeof session.pinned !== "boolean";
+    pin.addEventListener("click", async () => {
+      const ownEpoch = epoch;
+      pin.disabled = true;
+      try {
+        await api.request(`/v1/history/${encodeURIComponent(session.id)}/pin?profile=${encodeURIComponent(session.profile)}`,
+          { body: { pinned: !session.pinned }, signal: auth.signal });
+        if (ownEpoch === epoch) await refreshSessions();
+      } catch (error) { if (ownEpoch === epoch) report(error); }
+      finally { pin.disabled = false; }
+    });
+    const purge = historical && isArchived(session);
     const archive = element("button", "text-button");
-    archive.title = "Archive session";
-    archive.setAttribute("aria-label", `Archive session: ${displayTitle(session)}`);
-    archive.dataset.sessionKey = `${button.dataset.sessionKey}:archive`;
-    archive.hidden = historical && isArchived(session);
-    archive.disabled = deleteDenied || Boolean(records.get(historical ? `history:${session.profile}:${session.id}` : session.id)?.ending);
+    archive.title = purge ? "Delete permanently" : "Archive session";
+    archive.setAttribute("aria-label", `${archive.title}: ${displayTitle(session)}`);
+    archive.dataset.sessionKey = `${button.dataset.sessionKey}:${purge ? "purge" : "archive"}`;
+    archive.disabled = (purge ? purgeDenied || session.pinned : deleteDenied) || Boolean(records.get(historical ? `history:${session.profile}:${session.id}` : session.id)?.ending);
     const icon = document.createElementNS("http://www.w3.org/2000/svg", "svg");
     icon.setAttribute("viewBox", "0 0 24 24"); icon.setAttribute("width", "16"); icon.setAttribute("height", "16");
     icon.setAttribute("fill", "none"); icon.setAttribute("stroke", "currentColor"); icon.setAttribute("stroke-width", "1.6"); icon.setAttribute("aria-hidden", "true");
     const outline = document.createElementNS("http://www.w3.org/2000/svg", "path");
-    outline.setAttribute("d", "M3 4h18v4H3zM5 8v12h14V8M10 12h4"); icon.append(outline); archive.append(icon);
-    archive.addEventListener("click", () => requestArchive(session, historical));
-    actions.append(rename, archive);
+    outline.setAttribute("d", purge ? "M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7M14 10v7" : "M3 4h18v4H3zM5 8v12h14V8M10 12h4"); icon.append(outline); archive.append(icon);
+    archive.addEventListener("click", () => requestArchive(session, historical, purge));
+    actions.append(historical ? pin : rename, archive);
     wrapper.append(button, actions);
     container.append(wrapper);
-    for (const control of [button, rename, archive]) {
+    for (const control of [button, historical ? pin : rename, archive]) {
       if (focusedKey === control.dataset.sessionKey) control.focus({ preventScroll: true });
     }
     if (hoveredKey === button.dataset.sessionKey) previewSession(button);
@@ -998,14 +1015,33 @@ async function refreshSessions({ refreshProjects: projects = false, sessionSnaps
       // Reconcile vanished rows even outside the selected profile.
       ...sessions.filter((session) => !(result.sessions || []).some((next) => next.id === session.id)).map((session) => session.profile),
     ])];
-    const results = await Promise.allSettled(names.map((profile) => api.request(`/v1/history?profile=${encodeURIComponent(profile)}&includeArchived=true`, { signal: auth.signal })));
+    const results = await Promise.allSettled(names.map(async profile => {
+      const cursor = historyCursors.get(profile);
+      try {
+        return await api.request(`/v1/sync?profile=${encodeURIComponent(profile)}${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`, { signal: auth.signal });
+      } catch (error) {
+        // Fall back for older runtimes and directories exceeding sync limits.
+        if (error.status !== 404 && (cursor || error.code !== "sync_unavailable")) throw error;
+        return api.request(`/v1/history?profile=${encodeURIComponent(profile)}&includeArchived=true`, { signal: auth.signal });
+      }
+    }));
     if (ownEpoch !== epoch || version !== listVersion) return;
-    const refreshed = new Set(names.filter((_, index) => results[index].status === "fulfilled"));
     const failedProfiles = new Set(names.filter((_, index) => results[index].status === "rejected"));
-    history = [
-      ...history.filter((session) => !refreshed.has(session.profile)),
-      ...results.flatMap((result) => result.status === "fulfilled" ? result.value.sessions || [] : []),
-    ];
+    // Apply each cursor with its corresponding rows, only after the epoch and
+    // selection checks. A late request must not advance the next checkpoint.
+    const replaced = new Map(), updates = [];
+    results.forEach((result, index) => {
+      if (result.status !== "fulfilled") return;
+      const profile = names[index], { sessions = [], cursor, reset, deleted = [] } = result.value;
+      if (cursor) historyCursors.set(profile, cursor); else historyCursors.delete(profile);
+      replaced.set(profile, reset === false ? new Set([...deleted, ...sessions.map(s => s.id)]) : null);
+      updates.push(...sessions);
+    });
+    history = [...history.filter(s => {
+      if (!replaced.has(s.profile)) return true;
+      const changed = replaced.get(s.profile);
+      return changed !== null && !changed.has(s.id);
+    }), ...updates];
     const nextSessions = result.sessions || [];
     const nextIds = new Set(nextSessions.map((session) => session.id));
     // Failed history reads must not erase the last known row. Keeping vanished
@@ -1147,7 +1183,7 @@ function rememberRecent(session) {
 function forgetRecent(...ids) {
   const drop = new Set(ids.filter((id) => typeof id === "string" && id));
   if (!drop.size) return;
-  const next = recentSessions.filter((item) => !drop.has(item.id));
+  const next = recentSessions.filter((item) => !drop.has(item.id) && !drop.has(item.nativeSessionId));
   if (next.length === recentSessions.length) return;
   recentSessions = next;
   try { preferenceStorage?.setItem(recentsKey, JSON.stringify(recentSessions)); } catch { /* Browser storage may be blocked. */ }
@@ -2329,6 +2365,13 @@ function activate(meta, { reconnect = false } = {}) {
   current = ctx; setComposerCompact(false);
   if (parkedBrowserPanes.has(ctx.id)) restoreContextPane(ctx);
   rememberRecent(meta);
+  if (!reconnect && !readOnly && meta.nativeSessionId && meta.profile) {
+    // Selection, not background metadata polling, counts as an open.
+    api.request(`/v1/history/${encodeURIComponent(meta.nativeSessionId)}/open?profile=${encodeURIComponent(meta.profile)}`,
+      { method: "POST", signal: auth.signal }).catch(error => {
+        if (active(ctx) && error.status >= 500) showNotice("Last-opened time could not be saved.", true);
+      });
+  }
   $("approvals").replaceChildren(); restoreDraft(); renderMessages(); renderSessions(); renderModels(ctx); drawer(false);
   showNotice(ctx.record.notice?.message || "", ctx.record.notice?.error);
   runSession(ctx);
@@ -2861,19 +2904,21 @@ $("auto-mode").addEventListener("click", async () => {
   }
 });
 
-function requestArchive(session, historical = false) {
+function requestArchive(session, historical = false, purge = false) {
   const target = historical
     ? { id: session.id, meta: { ...session, nativeSessionId: session.id }, record: record(`history:${session.profile}:${session.id}`), historical: true }
     : current?.id === session.id ? current : { id: session.id, meta: session, record: record(session.id) };
-  if (!token || deleteDenied || target.record.ending) return;
-  endTarget = target;
+  if (!token || (purge ? purgeDenied : deleteDenied) || target.record.ending) return;
+  endTarget = { ...target, purge };
   drawer(false);
   $("end-description").textContent = displayTitle(session);
-  $("end-title").textContent = historical ? "Archive this session?" : "End and archive this session?";
-  $("end-help").textContent = historical
+  $("end-title").textContent = purge ? "Permanently delete this archive?" : historical ? "Archive this session?" : "End and archive this session?";
+  $("end-help").textContent = purge
+    ? "The saved conversation and its folder assignment will be removed from the server. This cannot be undone. Workspace files and uploads are not deleted."
+    : historical
     ? "Saved history is retained in Archived conversations. Archiving does not start a Pi process."
     : "This stops the Pi process and its tools, and archives the conversation. Saved history is retained in Archived conversations in the sidebar, including after restart. Reopen it there to read or continue. Unsent drafts are not saved.";
-  $("confirm-end").textContent = historical ? "Archive" : "End & archive";
+  $("confirm-end").textContent = purge ? "Delete permanently" : historical ? "Archive" : "End & archive";
   $("cancel-end").textContent = historical ? "Cancel" : "Keep session open";
   $("end-dialog").showModal(); $("cancel-end").focus();
 }
@@ -2939,11 +2984,26 @@ $("end-dialog").addEventListener("cancel", () => { endTarget = null; });
 $("end-form").addEventListener("submit", async (event) => {
   event.preventDefault();
   const ctx = endTarget, ownEpoch = epoch;
-  if (!ctx || !token || deleteDenied || ctx.record.ending) return;
+  if (!ctx || !token || (ctx.purge ? purgeDenied : deleteDenied) || ctx.record.ending) return;
   endTarget = null; $("end-dialog").close(); ctx.record.ending = true;
-  if (current?.id === ctx.id) { current.controller.abort(); clearTimeout(current.refreshTimer); }
+  if (!ctx.historical && current?.id === ctx.id) { current.controller.abort(); clearTimeout(current.refreshTimer); }
   updateControls(); renderSessions();
   try {
+    if (ctx.purge) {
+      await api.request(`/v1/history/${encodeURIComponent(ctx.id)}/permanent?profile=${encodeURIComponent(ctx.meta.profile)}`,
+        { method: "DELETE", nativeSessionId: ctx.id, signal: auth.signal });
+      if (ownEpoch !== epoch) return;
+      listVersion++;
+      history = history.filter(s => s.profile !== ctx.meta.profile || s.id !== ctx.id);
+      endedHistory.delete(`${ctx.meta.profile}:${ctx.id}`);
+      for (const [key, entry] of records) {
+        if (entry.messagesNativeId === ctx.id && current?.record !== entry) records.delete(key);
+      }
+      sessionFolders.delete(sessionFolderKey(ctx.meta, true));
+      forgetRecent(ctx.id);
+      showNotice("Archived conversation permanently deleted.");
+      return;
+    }
     try { await api.request(ctx.historical ? `/v1/history/${encodeURIComponent(ctx.id)}?profile=${encodeURIComponent(ctx.meta.profile)}` : path(ctx), { method: "DELETE", signal: auth.signal }); }
     catch (error) { if (error.code !== "session_not_found") throw error; }
     if (ownEpoch !== epoch) return;
@@ -2961,10 +3021,12 @@ $("end-form").addEventListener("submit", async (event) => {
     await refreshSessions();
   } catch (error) {
     if (ownEpoch !== epoch) return;
-    if (error.code === "insufficient_scope") deleteDenied = true;
+    if (error.code === "insufficient_scope") {
+      if (ctx.purge) purgeDenied = true; else deleteDenied = true;
+    }
     ctx.record.ending = false;
-    if (current?.id === ctx.id) activate(current.meta);
-    report(new ApiError(`${error.message} The end request was not retried. Refresh sessions to check its outcome.`, error.status, error.code));
+    if (!ctx.historical && current?.id === ctx.id) activate(current.meta);
+    report(new ApiError(`${error.message} The ${ctx.purge ? "deletion" : "end"} request was not retried. Refresh sessions to check its outcome.`, error.status, error.code));
   } finally { if (ownEpoch === epoch) { ctx.record.ending = false; updateControls(); renderSessions(); } }
 });
 
@@ -3019,7 +3081,7 @@ function logout(message = "", { clearRemembered = true, clearNavigation = true }
   dismissedCommands = null; commandKey = ""; hideCommandSuggestions();
   if (current) { current.controller.abort(); clearTimeout(current.refreshTimer); }
   current = null; openTabs = []; newTargetProfile = null; records.clear(); sessions = []; profiles = []; history = []; readOnly = false; createDenied = false; createBusy = false;
-  deleteDenied = false; endTarget = null; $("end-dialog").close();
+  historyCursors.clear(); deleteDenied = false; purgeDenied = false; endTarget = null; $("end-dialog").close();
   $("delete-folder-dialog").close(); $("delete-folder-description").textContent = "";
   conversationTarget = null; $("conversation-action-dialog").close(); $("copy-dialog").close();
   settingsTarget = null; browserIdleSettings.close(); $("settings-dialog").close(); $("settings-help").textContent = "";

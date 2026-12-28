@@ -12,7 +12,7 @@ function harness(request) {
   };
   const h = {
     profiles: ["old"], profileRoots: new Map([["old", "/old"]]),
-    epoch: 1, listVersion: 0, auth: new AbortController(), sessions: [], history: [],
+    epoch: 1, listVersion: 0, auth: new AbortController(), sessions: [], history: [], historyCursors: new Map(),
     current: { record: { draft: { text: "unsent", images: ["image"] } } },
     calls: [], notices: [], errors: [], renders: 0, folders: 0,
     api: { request: async (path, options) => { h.calls.push(path); return request(path, options); } },
@@ -52,7 +52,64 @@ test("poll reconciles reaped sessions with history before removing their rows", 
   finishHistory(); await pending;
   assert.equal(h.sessions.length, 0);
   assert.equal(h.history[0].id, "native");
-  assert.deepEqual(h.calls, ["/v1/sessions", "/v1/history?profile=old&includeArchived=true"]);
+  assert.deepEqual(h.calls, ["/v1/sessions", "/v1/sync?profile=old"]);
+});
+
+test("history sync merges changes and tombstones, replaces on reset and falls back without a cursor", async () => {
+  const replies = [
+    { reset: true, cursor: "one", sessions: ["a", "b", "c"].map(id => ({ profile: "old", id })) },
+    { reset: false, cursor: "two", deleted: ["b"], sessions: [{ profile: "old", id: "a", pinned: true }] },
+    { reset: true, cursor: "three", sessions: [] },
+  ];
+  const { h } = harness(path => {
+    if (replies.length) return replies.shift();
+    if (path.startsWith("/v1/sync")) throw Object.assign(new Error("legacy"), { status: 404 });
+    return { sessions: [{ profile: "old", id: "legacy" }] };
+  });
+  const refresh = () => h.refreshSessions({ sessionSnapshot: [] });
+  await refresh(); await refresh();
+  assert.equal(h.calls[1], "/v1/sync?profile=old&cursor=one");
+  assert.deepEqual(Array.from(h.history, s => s.id), ["c", "a"]);
+  assert.equal(h.history[1].pinned, true);
+  await refresh();
+  assert.equal(h.history.length, 0);
+  await refresh();
+  assert.equal(h.history[0].id, "legacy");
+  assert.equal(h.historyCursors.size, 0);
+});
+
+test("permanent deletion requires confirmation, sends the selected native ID once, and only forgets a successful purge", async () => {
+  const nodes = {}, calls = [];
+  const h = {
+    epoch: 1, token: "fixture", deleteDenied: false, purgeDenied: false, auth: new AbortController(),
+    current: null, listVersion: 0, endTarget: null, history: [{ profile: "default", id: "saved" }],
+    records: new Map([["old", { messagesNativeId: "saved" }]]), endedHistory: new Set(), sessionFolders: new Map(),
+    $: id => nodes[id] ??= { addEventListener(type, fn) { this[type] = fn; }, focus() {}, showModal() {}, close() {} },
+    displayTitle: () => "saved", drawer() {}, record: () => ({}), sessionFolderKey: s => s.id,
+    showNotice() {}, updateControls() {}, renderSessions() {}, report() {}, ApiError: Error, forgetRecent() {},
+    api: { async request(path, options) {
+      calls.push({ path, ...options });
+      if (calls.length === 1) throw new Error("unknown outcome");
+    } },
+  };
+  vm.createContext(h);
+  vm.runInContext(source.slice(source.indexOf("function requestArchive("), source.indexOf("function requestDeleteFolder(")), h);
+  vm.runInContext(source.slice(source.indexOf('$("cancel-end").addEventListener'), source.indexOf('$("attach").addEventListener')), h);
+  const confirm = () => nodes["end-form"].submit({ preventDefault() {} });
+  h.requestArchive(h.history[0], true, true);
+  assert.equal(nodes["confirm-end"].textContent, "Delete permanently");
+  nodes["cancel-end"].click(); await confirm();
+  assert.equal(calls.length, 0);
+  h.requestArchive(h.history[0], true, true); await confirm();
+  assert.equal(calls.length, 1);
+  assert.equal(h.history.length, 1);
+  assert.equal(h.records.size, 1);
+  h.requestArchive(h.history[0], true, true); await confirm();
+  assert.equal(calls[1].path, "/v1/history/saved/permanent?profile=default");
+  assert.equal(calls[1].method, "DELETE");
+  assert.equal(calls[1].nativeSessionId, "saved");
+  assert.equal(h.history.length, 0);
+  assert.equal(h.records.size, 0);
 });
 
 test("unchanged live-session polls do not scan history", async () => {
@@ -121,7 +178,7 @@ test("explicit refresh reads profiles then roots, preserves filter/draft, replac
   h.calls.length = 0;
   await h.refreshSessions({ refreshProjects: true });
   assert.equal(filter.value, "");
-  assert.ok(h.calls.includes("/v1/history?profile=new&includeArchived=true"));
+  assert.ok(h.calls.includes("/v1/sync?profile=new"));
   assert.ok(h.folders > 0);
 });
 
