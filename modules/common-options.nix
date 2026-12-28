@@ -1304,7 +1304,8 @@ in
 
         workflow = {
           maxConcurrency = lib.mkOption {
-            type = lib.types.ints.between 1 100;
+            # Match the workflow parser, task schema and restored session settings.
+            type = lib.types.ints.between 1 16;
             default = 4;
             description = "Per-session ceiling across overlapping Pi task calls, excluding the parent. Session settings may lower this cap; not an account-wide provider limit.";
           };
