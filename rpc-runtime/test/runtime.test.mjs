@@ -26,6 +26,7 @@ test("sandbox schema defaults disabled and validates keys, types and paths", () 
   });
   const sandbox = { enable: true, nixBuilds: true, executable: "/bin/bwrap", readOnlyPaths: ["/opt/tools"], readWritePaths: ["/var/cache/tool"], sshAgentSocket: null, sshKnownHostsPath: "/home/agent/.ssh/known_hosts" };
   assert.deepEqual(normalizeConfig(config({ sandbox }), {}).sandbox, sandbox);
+  assert.equal(normalizeConfig(config({ sandbox }), { PI_RPC_DISK_CACHES: "1" }).sandbox.diskCaches, true);
   assert.equal(normalizeConfig(config({ sandbox: { enable: true } }), { PI_RPC_SANDBOX_EXECUTABLE: "/bin/bwrap" }).sandbox.executable, "/bin/bwrap");
   for (const [value, pattern] of [
     [null, /must be an object/],

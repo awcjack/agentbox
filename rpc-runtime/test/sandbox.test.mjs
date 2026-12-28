@@ -1,11 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { EventEmitter } from "node:events";
+import { chmodSync, existsSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, statfsSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawn, spawnSync } from "node:child_process";
 import { createServer as createSocketServer } from "node:net";
-import { buildSandboxLaunch, managedGitConfigMount } from "../sandbox.mjs";
+import { buildSandboxLaunch, managedGitConfigMount, spawnWithSessionCaches } from "../sandbox.mjs";
 
 function fixture(t) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "pi-sandbox-test-")));
@@ -404,4 +405,41 @@ enabledTest("keeps only explicit browser, messaging and defaults capabilities", 
   assert.equal(without[without.indexOf("pi-rpc-sandbox-bootstrap") + 7], "0");
   for (const fd of [0, 1, 2, 3, 4, 5, 7, "6", [6], null]) assert.throws(() => buildSandboxLaunch({ ...input, defaultsRpcFd: fd }), /must be 6/);
   assert.throws(() => buildSandboxLaunch({ ...input, sandbox: { enable: false }, defaultsRpcFd: 6 }), /requires filesystem isolation/);
+});
+
+enabledTest("disk caches are fresh per child and leave the rest of HOME private", async t => {
+  const input = fixture(t);
+  if ([0x01021994, 0x858458f6].includes(statfsSync(input.root).type)) return t.skip("tmpfs test root");
+  input.sandbox.diskCaches = true;
+  assert.throws(() => buildSandboxLaunch(input), /missing private/);
+  const caches = [];
+  const launch = () => spawnWithSessionCaches(input.sandbox, cacheMounts => {
+    const { args } = buildSandboxLaunch(input, { cacheMounts });
+    assert.deepEqual(mounts(args, "--tmpfs").map(([dest]) => dest), ["/run", "/home/agent"]);
+    const rw = mounts(args, "--bind");
+    for (const dest of ["/tmp", "/home/agent/.gradle", "/home/agent/.cargo", "/home/agent/.cache", "/home/agent/.local/share/nix"]) {
+      const [src] = rw.find(([, target]) => target === dest);
+      assert.equal(statSync(src).mode & 0o777, 0o700);
+      assert.ok(src.startsWith(input.root + "/pi-build-"));
+    }
+    assert.ok(!rw.some(([, dest]) => dest === "/home/agent" || dest.startsWith("/home/agent/.pi")));
+    caches.push(cacheMounts[0][0]);
+    return new EventEmitter();
+  }, input.root);
+  const first = launch();
+  const second = launch();
+  assert.notEqual(caches[0], caches[1]);
+  first.emit("close");
+  for (let i = 0; i < 100 && existsSync(caches[0]); i++) await new Promise(r => setTimeout(r, 10));
+  assert.ok(!existsSync(caches[0]));
+  assert.ok(existsSync(caches[1]));
+  second.emit("close");
+  for (let i = 0; i < 100 && existsSync(caches[1]); i++) await new Promise(r => setTimeout(r, 10));
+  assert.ok(!existsSync(caches[1]));
+  let failed;
+  assert.throws(() => spawnWithSessionCaches(input.sandbox, paths => {
+    failed = paths[0][0];
+    throw new Error("spawn failed");
+  }, input.root), /spawn failed/);
+  assert.ok(!existsSync(failed));
 });

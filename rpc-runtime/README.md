@@ -208,6 +208,16 @@ session storage and cannot be broad/reserved roots such as `/` or `/workspace`.
 Use canonical project-specific profiles; an ancestor project mount necessarily
 includes its descendants, so do not treat nested profile roots as isolated peers.
 
+Set `PI_RPC_DISK_CACHES=1` in the **supervisor** environment to back each
+sandbox's `/tmp` and build caches with fresh directories under the outer
+container's `/var/tmp`. Use disk-backed storage there. The runtime rejects
+tmpfs and ramfs. Gradle, Cargo, rustup, Maven, npm, Bun, Kotlin, Konan,
+pnpm, XDG caches and the user-local Nix store under `~/.local/share/nix`
+are private to one process. The rest of the home
+directory, including Pi's copied settings and credentials, stays on tmpfs.
+Child exit removes the temporary tree asynchronously. These caches do not
+persist across resumes, and disk use is limited by available container space.
+
 Additional trusted grants are configured with
 `settings.piRpcApi.sandbox.readOnlyPaths` / `readWritePaths`. These expose the
 same paths to **every** profile and explicitly widen the boundary. Paths must

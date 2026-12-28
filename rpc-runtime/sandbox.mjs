@@ -1,4 +1,5 @@
-import { realpathSync, statSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, statfsSync, statSync } from "node:fs";
+import { rm } from "node:fs/promises";
 import { isAbsolute, normalize } from "node:path";
 import { nixBuildStoreMounts, privateNixEnvironment } from "./nix-builds.mjs";
 
@@ -117,13 +118,52 @@ function restricted(path, label) {
   }
 }
 
+// Keep credentials, Pi settings and SSH material on the private home tmpfs.
+// Only build scratch space is disk-backed. Never reuse writable tool caches
+// across RPC children, even when resuming the same conversation.
+const diskPaths = [
+  "/tmp", "/home/agent/.cache", "/home/agent/.gradle", "/home/agent/.cargo",
+  "/home/agent/.rustup", "/home/agent/.m2", "/home/agent/.npm", "/home/agent/.bun",
+  "/home/agent/.konan", "/home/agent/.kotlin", "/home/agent/.local/share/pnpm",
+  // Nix can use a user-local store when the system store is read-only.
+  "/home/agent/.local/share/nix",
+];
+
+export function spawnWithSessionCaches(sandbox, start, base = "/var/tmp") {
+  if (!sandbox?.enable || !sandbox.diskCaches) return start();
+  const parent = realpathSync(base);
+  if ([0x01021994, 0x858458f6].includes(statfsSync(parent).type)) {
+    throw new Error("Pi session caches require disk-backed storage");
+  }
+  const root = mkdtempSync(`${parent}/pi-build-`);
+  try {
+    const mounts = diskPaths.map((destination, index) => {
+      const source = `${root}/${index}`;
+      mkdirSync(source, { mode: 0o700 });
+      return [source, destination];
+    });
+    const child = start(mounts);
+    // close also fires after an asynchronous spawn error. Large cache trees
+    // must be removed off the event loop so other sessions remain responsive.
+    child.once("close", () => {
+      rm(root, { recursive: true, force: true, maxRetries: 3 }).catch(error => {
+        console.error("Pi session cache cleanup failed", error.code);
+      });
+    });
+    return child;
+  } catch (error) {
+    rmSync(root, { recursive: true, force: true });
+    throw error;
+  }
+}
+
 /** Build argv only. Failure to validate or to start bwrap must never launch Pi directly.
  * cwd/sessionDir and explicit mounts must already exist and be canonical. Rejecting
  * symlinked project paths avoids granting a different tree than the runtime's cwd.
  * As with all pathname-based mounts, trusted host administrators must not rename
  * or replace these directories between validation and exec (TOCTOU).
  */
-export function buildSandboxLaunch({ executable, args, profile, sandbox, outputDir, browserRpcFd, postRpcFd, defaultsRpcFd, seedCatalog }, { nixStoreMounts = nixBuildStoreMounts } = {}) {
+export function buildSandboxLaunch({ executable, args, profile, sandbox, outputDir, browserRpcFd, postRpcFd, defaultsRpcFd, seedCatalog }, { nixStoreMounts = nixBuildStoreMounts, cacheMounts } = {}) {
   // Never accept arbitrary descriptor ranges: fd 3 is the sole private bridge.
   if (browserRpcFd !== undefined && browserRpcFd !== 3) throw new Error("sandbox browserRpcFd must be 3");
   if (postRpcFd !== undefined && postRpcFd !== 5) throw new Error("sandbox postRpcFd must be 5");
@@ -173,6 +213,16 @@ export function buildSandboxLaunch({ executable, args, profile, sandbox, outputD
     }
   }
 
+  if (sandbox.diskCaches && !cacheMounts) throw new Error("missing private Pi cache mounts");
+  if (cacheMounts) {
+    for (const [, destination] of cacheMounts) {
+      if (destination === "/tmp") continue; // Private uploads live under /tmp.
+      if ([cwd, sessionDir, ...extras.map(([, path]) => path)].some(path => overlaps(path, destination))) {
+        throw new Error("sandbox mount overlaps a private Pi cache");
+      }
+    }
+  }
+
   const sshArgs = [];
   if (profile.sshAgentForwarding) {
     const socket = canonical(sandbox.sshAgentSocket, "sshAgentSocket");
@@ -206,7 +256,8 @@ export function buildSandboxLaunch({ executable, args, profile, sandbox, outputD
   const launchArgs = [
     "--unshare-user", "--unshare-pid", "--unshare-ipc", "--unshare-uts",
     "--die-with-parent", "--new-session", "--cap-drop", "ALL",
-    "--tmpfs", "/tmp", "--tmpfs", "/run", "--tmpfs", "/home/agent",
+    ...(cacheMounts ? [] : ["--tmpfs", "/tmp"]), "--tmpfs", "/run", "--tmpfs", "/home/agent",
+    ...(cacheMounts ?? []).flatMap(([source, destination]) => ["--bind", source, destination]),
     "--proc", "/proc", "--dev", "/dev",
     "--unsetenv", "SSH_AUTH_SOCK",
   ];

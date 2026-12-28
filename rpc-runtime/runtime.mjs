@@ -11,7 +11,7 @@ import { createHistoryPages, PageError } from "./history-pages.mjs";
 import { changeStoredHistory, normalizeSessionFolder, sessionFolderDirectory, writeSessionFolder, listSessionFolders, deleteSessionFolder, sessionFolderMatches, archiveHistory, listHistory, moveHistorySession, resolveHistorySession, rebaseHistorySession, createConversationHistory, ConversationHistoryError, conversationBranch, conversationDraft, NATIVE_SESSION_ID_RE } from "./history.mjs";
 import { isDeepStrictEqual } from "node:util";
 import { browseFolders, containsFolder, selectFolder } from "./folders.mjs";
-import { buildSandboxLaunch, SANDBOX_OUTPUT_PATH } from "./sandbox.mjs";
+import { spawnWithSessionCaches, buildSandboxLaunch, SANDBOX_OUTPUT_PATH } from "./sandbox.mjs";
 import { DownloadError, readWorkspaceDownload } from "./downloads.mjs";
 import { createBrowserClient } from "./browser-channel.mjs";
 import { createEvidenceStore } from "./browser-evidence.mjs";
@@ -409,6 +409,7 @@ export function normalizeConfig(runtimeConfig, environment = process.env, depend
   const sandbox = {
     enable: sandboxRaw.enable ?? false,
     nixBuilds: sandboxRaw.nixBuilds ?? false,
+    ...(environment.PI_RPC_DISK_CACHES === "1" ? { diskCaches: true } : {}),
     executable: sandboxRaw.executable ?? environment.PI_RPC_SANDBOX_EXECUTABLE,
     readOnlyPaths: stringArray(sandboxRaw.readOnlyPaths, [], "piRpcApi.sandbox.readOnlyPaths"),
     readWritePaths: stringArray(sandboxRaw.readWritePaths, [], "piRpcApi.sandbox.readWritePaths"),
@@ -978,7 +979,6 @@ class Session extends EventEmitter {
     const postSessionId = resume ?? id;
     const catalog = sandbox.enable && profile.env.PI_OFFLINE === undefined && !args.includes("--offline")
       ? config.publicCatalog?.seed() : undefined;
-    const launch = buildSandboxLaunch({ sandbox, profile, outputDir: this.outputs?.path, executable: config.executable, args, browserRpcFd, postRpcFd, defaultsRpcFd, seedCatalog: Boolean(catalog) });
     const env = { ...SAFE_CHILD_ENV, ...profile.env, PI_AGENTBOX_RPC: "1" };
     delete env[PROJECT_MCP_ENV];
     if (hiddenMcp.length) env[PROJECT_MCP_ENV] = JSON.stringify(hiddenMcp);
@@ -996,16 +996,20 @@ class Session extends EventEmitter {
     }
     if (postRpcFd === 5) env.PI_POST_BROKER_FD = "5";
     if (defaultsRpcFd === 6) env.PI_DEFAULTS_RPC_FD = "6";
-    this.child = spawnProcess(launch.executable, launch.args, {
-      cwd: profile.cwd,
-      env,
-      stdio: defaultsRpcFd === 6
-        ? ["pipe", "pipe", "pipe", browserRpcFd === 3 ? "pipe" : "ignore", launch.argumentData ? "pipe" : "ignore", postRpcFd === 5 ? "pipe" : "ignore", "pipe", ...(catalog ? ["pipe"] : [])]
-        : launch.argumentData
-          ? ["pipe", "pipe", "pipe", browserRpcFd === 3 ? "pipe" : "ignore", "pipe"]
-          : browserRpcFd === 3 ? ["pipe", "pipe", "pipe", "pipe"] : ["pipe", "pipe", "pipe"],
-      detached: process.platform !== "win32",
-      windowsHide: true,
+    let launch;
+    this.child = spawnWithSessionCaches(sandbox, cacheMounts => {
+      launch = buildSandboxLaunch({ sandbox, profile, outputDir: this.outputs?.path, executable: config.executable, args, browserRpcFd, postRpcFd, defaultsRpcFd, seedCatalog: Boolean(catalog) }, { cacheMounts });
+      return spawnProcess(launch.executable, launch.args, {
+        cwd: profile.cwd,
+        env,
+        stdio: defaultsRpcFd === 6
+          ? ["pipe", "pipe", "pipe", browserRpcFd === 3 ? "pipe" : "ignore", launch.argumentData ? "pipe" : "ignore", postRpcFd === 5 ? "pipe" : "ignore", "pipe", ...(catalog ? ["pipe"] : [])]
+          : launch.argumentData
+            ? ["pipe", "pipe", "pipe", browserRpcFd === 3 ? "pipe" : "ignore", "pipe"]
+            : browserRpcFd === 3 ? ["pipe", "pipe", "pipe", "pipe"] : ["pipe", "pipe", "pipe"],
+        detached: process.platform !== "win32",
+        windowsHide: true,
+      });
     });
 
     this.browserChannel = browserRpcFd === 3 && this.child.stdio?.[3]
