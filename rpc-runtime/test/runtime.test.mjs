@@ -2400,6 +2400,43 @@ test("idle cleanup and graceful close terminate every child", async (t) => {
   assert.equal(children.every((child) => child.exited), true);
 });
 
+test("LF parser handles a fragmented snapshot at the byte limit without rebuilding every prefix", (t) => {
+  const stream = new PassThrough();
+  const records = [];
+  const snapshot = { text: "λ".repeat(32 * 1024) };
+  const bytes = Buffer.from(JSON.stringify(snapshot));
+  // Count bytes, not wall time. Concatenating the accumulated prefix on
+  // every read used to copy over 2 GiB for a 16 MiB snapshot.
+  const concat = Buffer.concat;
+  let concatenated = 0;
+  t.mock.method(Buffer, "concat", (...args) => {
+    const result = concat(...args);
+    concatenated += result.length;
+    return result;
+  });
+  internals.attachLfJsonReader(stream, bytes.length, value => records.push(value), assert.fail);
+  for (let i = 0; i < bytes.length; i += 257) stream.write(bytes.subarray(i, i + 257));
+  stream.end('\n{}\r\n{"end":true}\n');
+  assert.deepEqual(records, [snapshot, {}, { end: true }]);
+  assert.ok(concatenated <= 2 * bytes.length);
+});
+
+test("LF parser bounds oversized prefixes and discards only until the next LF", () => {
+  const stream = new PassThrough();
+  const prefixes = [], records = [];
+  internals.attachLfJsonReader(stream, 8, value => records.push(value), assert.fail, prefix => {
+    prefixes.push(prefix.toString());
+    return true;
+  });
+  stream.write("1234");
+  stream.write("56789");
+  stream.write("discard");
+  stream.write("ed\n{}\nabc");
+  stream.end("defghijk\n{}\n");
+  assert.deepEqual(prefixes, ["12345678", "abcdefgh"]);
+  assert.deepEqual(records, [{}, {}]);
+});
+
 test("LF parser rejects overlong unterminated records", async () => {
   const stream = new PassThrough();
   const errors = [];

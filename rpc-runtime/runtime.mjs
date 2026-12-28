@@ -801,7 +801,10 @@ class ByteRing {
 }
 
 function attachLfJsonReader(stream, maxBytes, onRecord, onError, onOversized) {
-  let buffer = Buffer.alloc(0);
+  // Scan each incoming byte once. Only fragmented records need storage, and
+  // growing it geometrically keeps copying linear even for large snapshots.
+  let partial;
+  let length = 0;
   let failed = false;
   let discarding = false;
   const decoder = new TextDecoder("utf-8", { fatal: true });
@@ -813,23 +816,41 @@ function attachLfJsonReader(stream, maxBytes, onRecord, onError, onOversized) {
   stream.on("data", (chunk) => {
     if (failed) return;
     const input = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-    buffer = Buffer.concat([buffer, input]);
-    while (true) {
-      const lf = buffer.indexOf(0x0a);
+    let offset = 0;
+    while (offset < input.length) {
+      const lf = input.indexOf(0x0a, offset);
+      const end = lf === -1 ? input.length : lf;
+      const start = offset;
+      offset = end + 1;
       if (discarding) {
-        buffer = lf === -1 ? Buffer.alloc(0) : buffer.subarray(lf + 1);
         if (lf === -1) return;
         discarding = false;
         continue;
       }
-      if (lf === -1) break;
-      if (lf > maxBytes) {
-        if (!onOversized?.(buffer.subarray(0, maxBytes))) return fail("Pi RPC stdout record exceeded maxRecordBytes");
-        buffer = buffer.subarray(lf + 1);
+      const oversized = length + end - start > maxBytes;
+      let line = input.subarray(start, Math.min(end, start + maxBytes - length));
+      if (partial || (lf === -1 && !oversized)) {
+        const needed = length + line.length;
+        if (!partial || needed > partial.length) {
+          const capacity = Math.min(maxBytes, Math.max(needed, partial ? partial.length * 2 : 4096));
+          const next = Buffer.allocUnsafe(capacity);
+          partial?.copy(next, 0, 0, length);
+          partial = next;
+        }
+        line.copy(partial, length);
+        length = needed;
+        if (lf === -1 && !oversized) return;
+        line = partial.subarray(0, length);
+        partial = undefined;
+        length = 0;
+      }
+      if (oversized) {
+        if (!onOversized?.(line)) {
+          return fail(lf === -1 ? "Pi RPC stdout unterminated record exceeded maxRecordBytes" : "Pi RPC stdout record exceeded maxRecordBytes");
+        }
+        discarding = lf === -1;
         continue;
       }
-      let line = buffer.subarray(0, lf);
-      buffer = buffer.subarray(lf + 1);
       if (line.at(-1) === 0x0d) line = line.subarray(0, line.length - 1);
       if (line.length === 0) return fail("Pi RPC stdout contained an empty record");
       let value;
@@ -844,14 +865,9 @@ function attachLfJsonReader(stream, maxBytes, onRecord, onError, onOversized) {
       onRecord(value);
       if (failed) return;
     }
-    if (buffer.length > maxBytes) {
-      if (!onOversized?.(buffer.subarray(0, maxBytes))) return fail("Pi RPC stdout unterminated record exceeded maxRecordBytes");
-      buffer = Buffer.alloc(0);
-      discarding = true;
-    }
   });
   stream.on("end", () => {
-    if (!failed && (buffer.length !== 0 || discarding)) fail("Pi RPC stdout ended without an LF delimiter");
+    if (!failed && (length !== 0 || discarding)) fail("Pi RPC stdout ended without an LF delimiter");
   });
   stream.on("error", (error) => fail(`Pi RPC stdout error: ${error.message}`));
 }
