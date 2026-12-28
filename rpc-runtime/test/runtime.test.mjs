@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { EventEmitter, once } from "node:events";
 import { readFileSync } from "node:fs";
-import { chmod, mkdir, mkdtemp, readFile, rename, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { appendFile, chmod, link, mkdir, mkdtemp, readFile, rename, rm, stat, symlink, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Duplex, PassThrough } from "node:stream";
@@ -256,8 +256,10 @@ async function fixture(t, customConfig = config(), options = {}) {
     return child;
   };
   const postRoot = customConfig.piRpcApi.sandbox?.enable ? await mkdtemp(join(tmpdir(), "pi-post-runtime-")) : undefined;
+  const historyIndexDir = options.historyIndexDir ?? await mkdtemp(join(tmpdir(), "pi-rpc-index-"));
   const runtime = createRuntime(customConfig, {
     spawn,
+    historyIndexDir,
     postRoot,
     now: options.now,
     randomUUID: options.randomUUID,
@@ -274,6 +276,7 @@ async function fixture(t, customConfig = config(), options = {}) {
   t.after(async () => {
     await runtime.close();
     if (postRoot) await rm(postRoot, { recursive: true, force: true });
+    if (!options.historyIndexDir) await rm(historyIndexDir, { recursive: true, force: true });
   });
   return { runtime, children, spawns, baseUrl, postRoot };
 }
@@ -2743,6 +2746,171 @@ test("session folder DELETE ungroups nested labels and live sessions", { skip: p
   for (const scope of ["sessions:read", "sessions:write", "profiles:read"]) {
     const scoped = await fixture(t, config({ auth: { tokens: [{ sha256: TOKEN_HASH, scopes: [scope] }] }, profiles: { default: { cwd: "/workspace", sessionDir: root } } }));
     assert.equal((await request(scoped.baseUrl, path, { method: "DELETE", body: { folder: "Personal" } })).response.status, scope === "sessions:write" ? 200 : 403);
+  }
+});
+
+const HISTORY_ID = "01991817-3dac-7000-8123-0123456789ab";
+const historyUrl = (action, id = RESUME_ID) => `/v1/history/${id}/${action}?profile=default`;
+const syncUrl = cursor => `/v1/sync?profile=default${cursor ? `&cursor=${cursor}` : ""}`;
+const messageLine = (id, parentId, content = id) => JSON.stringify({ type: "message", id, parentId, message: { role: "user", content } }) + "\n";
+async function savedFixture(t, overrides = {}, options = {}) {
+  const root = await mkdtemp(join(tmpdir(), "pi-sync-test-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const sessions = join(root, "sessions"), historyIndexDir = join(root, "index");
+  await mkdir(sessions);
+  const file = (id = RESUME_ID) => join(sessions, `${id}.jsonl`);
+  const marker = (id = RESUME_ID) => join(sessions, `.archived-${id}`);
+  const lines = (id = RESUME_ID) => JSON.stringify({ type: "session", version: 3, cwd: root, id }) + "\n" + messageLine("a", null, "First");
+  await writeFile(file(), lines());
+  const cfg = config({ profiles: { default: { cwd: root, sessionDir: sessions } }, allowedCommands: ["get_state", "get_entries"], ...overrides });
+  const start = () => fixture(t, cfg, { historyIndexDir, ...options });
+  return { ...await start(), start, file, marker, lines };
+}
+
+test("history sync persists profile deltas, explicit opens and tombstones across restart", async t => {
+  let now = Date.now();
+  const { baseUrl, runtime, start, file, marker, lines, spawns } = await savedFixture(t, {}, { now: () => now });
+  const sync = async cursor => (await request(baseUrl, syncUrl(cursor))).body;
+  const initial = await sync();
+  assert.equal(initial.reset, true);
+  assert.equal(initial.sessions[0].name, "First");
+  assert.equal(initial.sessions[0].lastOpenedAt, null);
+  assert.deepEqual(await sync(initial.cursor), { profile: "default", reset: false, sessions: [], deleted: [], cursor: initial.cursor });
+  await writeFile(file(HISTORY_ID), lines(HISTORY_ID));
+  const added = await sync(initial.cursor);
+  assert.deepEqual(added.sessions.map(s => s.id), [HISTORY_ID]);
+  await writeFile(marker(), "");
+  const archived = await sync(added.cursor);
+  assert.equal(archived.sessions[0].archived, true);
+  assert.ok(archived.sessions[0].archivedAt);
+  assert.equal(archived.sessions[0].lastOpenedAt, null);
+  assert.equal((await request(baseUrl, historyUrl("open"), { method: "POST" })).response.status, 200);
+  const opened = new Date(now).toISOString();
+  now += 60_000;
+  const delta = await sync(archived.cursor);
+  assert.equal(delta.sessions[0].lastOpenedAt, opened);
+  assert.equal(spawns.length, 0);
+  await runtime.close();
+  const restarted = await start();
+  const next = async cursor => (await request(restarted.baseUrl, syncUrl(cursor))).body;
+  assert.deepEqual((await next(delta.cursor)).sessions, []);
+  await rm(file(HISTORY_ID));
+  const deleted = await next(delta.cursor);
+  assert.deepEqual(deleted.deleted, [HISTORY_ID]);
+  assert.deepEqual((await next(deleted.cursor)).deleted, []);
+  const reset = await next("unknown");
+  assert.equal(reset.reset, true);
+  assert.equal(reset.sessions[0].lastOpenedAt, opened);
+  assert.deepEqual(reset.deleted, []);
+  await writeFile(file(), "broken");
+  assert.equal((await request(restarted.baseUrl, syncUrl(deleted.cursor))).response.status, 503);
+});
+
+test("history pages use persisted branch boundaries, tolerate incomplete appends and reject changed prefixes", async t => {
+  const { baseUrl, file, lines, spawns } = await savedFixture(t);
+  const get = async query => request(baseUrl, `${historyUrl("messages")}&${query}`);
+  const data = lines() + messageLine("other", "a") + messageLine("b", "a", "你好") + messageLine("c", "b");
+  await writeFile(file(), data);
+  const page = (await get("limit=2")).body;
+  assert.deepEqual(page.messages.map(m => m.entryId), ["b", "c"]);
+  assert.equal(page.messages[0].message.content, "你好");
+  assert.equal(page.hasOlder, true);
+  assert.equal(page.hasNewer, false);
+  const older = (await get(`before=${page.before}`)).body;
+  assert.deepEqual(older.messages.map(m => m.entryId), ["a"]);
+  assert.equal(older.hasOlder, false);
+  assert.equal(older.after, page.before);
+  await appendFile(file(), messageLine("d", "c") + messageLine("e", "d") + '{"type":');
+  const newer = (await get(`after=${page.after}&limit=1`)).body;
+  assert.deepEqual(newer.messages.map(m => m.entryId), ["d"]);
+  assert.equal(newer.hasNewer, true);
+  const last = (await get(`after=${newer.after}`)).body;
+  assert.deepEqual(last.messages.map(m => m.entryId), ["e"]);
+  assert.deepEqual((await get(`after=${last.after}`)).body.messages, []);
+  await writeFile(file(), data.replace("First", "Changed"));
+  assert.equal((await get(`after=${page.after}`)).body.error.code, "history_reset");
+  for (const query of ["limit=0", "limit=101", "after=invalid", `after=${page.after}&before=${page.before}`]) {
+    assert.equal((await get(query)).response.status, 400);
+  }
+  await writeFile(file(), data + messageLine("huge", "c", "x".repeat(2000)));
+  assert.equal((await get("")).response.status, 413);
+  assert.equal(spawns.length, 0);
+});
+
+test("history sync and purge enforce read, command, write and distinct purge permissions", async t => {
+  const { baseUrl, marker, file } = await savedFixture(t, { allowedCommands: ["get_state"] });
+  await writeFile(marker(), "");
+  assert.equal((await request(baseUrl, syncUrl(), { auth: false })).response.status, 401);
+  assert.equal((await request(baseUrl, historyUrl("messages"))).response.status, 403);
+  assert.equal((await request(baseUrl, historyUrl("permanent"), { method: "DELETE", headers: { "X-Pi-Session-Id": RESUME_ID } })).response.status, 403);
+  assert.ok(await stat(file()));
+  const read = await savedFixture(t, { auth: { tokens: [{ sha256: TOKEN_HASH, scopes: ["sessions:read"] }] } });
+  for (const action of ["pin", "open"]) assert.equal((await request(read.baseUrl, historyUrl(action), { method: "POST" })).response.status, 403);
+});
+
+test("permanent deletion requires an inactive, unpinned, uniquely archived regular file and confirms native identity", { skip: process.platform !== "linux" }, async t => {
+  const { baseUrl, file, marker, lines, spawns } = await savedFixture(t, { auth: { tokens: [{ sha256: TOKEN_HASH, scopes: ["*"] }] } });
+  const purge = (id = RESUME_ID) => request(baseUrl, historyUrl("permanent"), { method: "DELETE", headers: { "X-Pi-Session-Id": id } });
+  const pin = pinned => request(baseUrl, historyUrl("pin"), { method: "POST", body: { pinned } });
+  assert.equal((await purge(HISTORY_ID)).response.status, 400);
+  assert.equal((await purge()).response.status, 409);
+  await symlink(file(), marker());
+  assert.equal((await purge()).response.status, 409);
+  await rm(marker());
+  await writeFile(marker(), "");
+  await link(file(), file(HISTORY_ID));
+  assert.equal((await purge()).response.status, 409);
+  await rm(file(HISTORY_ID));
+  const duplicate = file().replace(RESUME_ID, `copy_${RESUME_ID}`);
+  await writeFile(duplicate, lines());
+  assert.equal((await purge()).response.status, 404);
+  await rm(duplicate);
+  assert.equal((await pin(true)).body.pinned, true);
+  assert.equal((await purge()).body.error.code, "session_pinned");
+  await pin(false);
+  const cursor = (await request(baseUrl, syncUrl())).body.cursor;
+  assert.equal((await purge()).response.status, 204);
+  await assert.rejects(stat(file()), { code: "ENOENT" });
+  await assert.rejects(stat(marker()), { code: "ENOENT" });
+  assert.deepEqual((await request(baseUrl, syncUrl(cursor))).body.deleted, [RESUME_ID]);
+  assert.equal(spawns.length, 0);
+});
+
+test("history retention is opt-in, archives before purge, respects opens, pins and supervised sessions", { skip: process.platform !== "linux" }, async t => {
+  const day = 86_400_000;
+  let now = Date.now();
+  const disabled = await savedFixture(t, {}, { now: () => now + 200 * day });
+  await disabled.runtime.runRetention();
+  await assert.rejects(stat(disabled.marker()), { code: "ENOENT" });
+  const retention = { enable: true, archiveAfterDays: 30, deleteArchivedAfterDays: 60 };
+  const { baseUrl, runtime, file, marker, lines } = await savedFixture(t, { retention, auth: { tokens: [{ sha256: TOKEN_HASH, scopes: ["*"] }] } }, { now: () => now });
+  const old = new Date(now - 100 * day);
+  await utimes(file(), old, old);
+  await runtime.runRetention();
+  assert.ok(await stat(marker()));
+  await runtime.runRetention();
+  assert.ok(await stat(file()));
+  await utimes(marker(), old, old);
+  await request(baseUrl, historyUrl("open"), { method: "POST" });
+  await runtime.runRetention();
+  assert.ok(await stat(file()));
+  await request(baseUrl, historyUrl("pin"), { method: "POST", body: { pinned: true } });
+  now += 70 * day;
+  await runtime.runRetention();
+  assert.ok(await stat(file()));
+  await request(baseUrl, historyUrl("pin"), { method: "POST", body: { pinned: false } });
+  await writeFile(file(HISTORY_ID), lines(HISTORY_ID));
+  await writeFile(marker(HISTORY_ID), "");
+  await createSession(baseUrl, { profile: "default", resume: HISTORY_ID });
+  now += 70 * day;
+  await runtime.runRetention();
+  await assert.rejects(stat(file()), { code: "ENOENT" });
+  assert.ok(await stat(file(HISTORY_ID)));
+  const active = await request(baseUrl, historyUrl("permanent", HISTORY_ID), { method: "DELETE", headers: { "X-Pi-Session-Id": HISTORY_ID } });
+  assert.equal(active.body.error.code, "session_active");
+  assert.equal(normalizeConfig(config({ retention: { enable: true } }), {}).retention.deleteArchivedAfterDays, 0);
+  for (const invalid of [{ enable: "true" }, { archiveAfterDays: -1 }, { deleteArchivedAfterDays: 0.1 }, { cleanupIntervalHours: 0 }, { other: true }]) {
+    assert.throws(() => normalizeConfig(config({ retention: invalid }), {}), /retention/);
   }
 });
 

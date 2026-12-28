@@ -261,6 +261,7 @@ let
       allowedCommands = cfg.settings.piRpcApi.autoDiscoverProfiles.allowedCommands;
     };
     limits = cfg.settings.piRpcApi.limits;
+    retention = cfg.settings.piRpcApi.retention;
   };
   piRuntimeJson = pkgs.writeText "pi-runtime.json" (
     builtins.toJSON (

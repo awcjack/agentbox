@@ -685,6 +685,11 @@ security boundaries and remaining live acceptance requirements.
 | `DELETE /v1/history/:nativeId?profile=default` | `sessions:delete` | Archive saved history without starting Pi; rejects an active session |
 | `POST /v1/history/:nativeId/move` | `sessions:write` | Move saved history to another profile with `{profile,targetProfile,folder?}`; rewrites session `cwd`, relocates the JSONL, and assigns the destination folder |
 | `GET /v1/history?profile=default` | `sessions:read` | Native Pi history from the approved profile's session directory |
+| `GET /v1/sync?profile=default&cursor=…` | `sessions:read` | Saved session metadata changes and deletions, including archived sessions |
+| `GET /v1/history/:nativeId/messages?profile=default` | `sessions:read` | Page saved messages without launching Pi; requires allowed `get_state` and `get_entries` |
+| `POST /v1/history/:nativeId/open?profile=default` | `sessions:write` | Record a user opening a conversation; no body |
+| `POST /v1/history/:nativeId/pin?profile=default` | `sessions:write` | Set cleanup protection with `{"pinned":true}` or `{"pinned":false}` |
+| `DELETE /v1/history/:nativeId/permanent?profile=default` | `sessions:purge` | Permanently remove inactive, unpinned archived history; requires matching `X-Pi-Session-Id` |
 | `GET /v1/session-folders?profile=default` | `sessions:read` | Shared folder assignments as `{folders:[{id,folder}]}` |
 | `PUT /v1/session-folders?profile=default` | `sessions:write` | Assign a native session with `{id,folder}`; empty folder ungroups |
 | `DELETE /v1/session-folders?profile=default` | `sessions:write` | Delete a folder label with `{folder}`; ungroups exact and nested matches |
@@ -818,7 +823,79 @@ running conversations appear in the runtime list instead of the archive list.
 To restore normal history visibility, an administrator can remove that UUID's
 marker from the configured session directory. Listings remain bounded to 1,000
 sessions and the UI warns when the server reports truncation.
-Previously ended conversations are not retroactively archived.
+Previously ended conversations are not retroactively archived unless an administrator opts into retention.
+
+### Synchronizing saved history (web and mobile)
+
+Use the native UUID, not a running process ID. History reads do not start Pi.
+The server keeps titles, file versions, deletion records, last-open times and pins
+in `~/.pi/agentbox-rpc-history/history.sqlite` (Node 22 built-in SQLite). Keep
+this private directory persistent and outside project mounts. Titles may come
+from the first prompt. JSONL remains the source of transcript content; the
+catalog can be regenerated, but removing this database also loses cleanup
+protection and last-open times. Back it up with the history.
+
+1. Fetch `GET /v1/sync?profile=default`. The result is
+   `{profile,cursor,reset,sessions,deleted}`. The first response or an unknown,
+   invalid or expired cursor has `reset:true`: replace this profile's saved
+   rows. Otherwise upsert `sessions` by native `id` and remove IDs in `deleted`.
+   Save the opaque cursor **in the same transaction** as the changes and pass
+   it as `&cursor=…` next time. Never share checkpoints between accounts,
+   servers or profiles. The cursor survives supervisor restarts. Each summary
+   includes `version`, `archivedAt`, `lastOpenedAt` and `pinned`. An unchanged
+   poll returns empty arrays. The supervisor checks directory metadata but
+   avoids rereading unchanged transcript bodies. A truncated or ambiguous scan
+   returns `503 sync_unavailable`; keep the last checkpoint. The existing
+   10,000-directory-entry and 1,000-file listing limits still apply.
+2. For a selected session, request `GET /v1/history/:nativeId/messages?profile=default&limit=50`.
+   The response is `{nativeSessionId,version,messages,before,after,hasOlder,hasNewer}`.
+   Messages are chronological `{entryId,parentId,message}` records on the saved
+   Pi v3 branch (not the compacted model context). Initially get the newest
+   page. Append `&before=…` for older messages or `&after=…` for new ones, never
+   both. Keep the oldest `before` and newest `after` separately; deduplicate by
+   `entryId`. On `409 history_reset`, discard this transcript's cursors and
+   refetch its latest page. This detects changed prefixes and compaction, not
+   just file length. Pages are limited to 1–100 messages and the configured
+   `maxRecordBytes` input budget. Files over 64 MiB, over 10,000 entries, records
+   over 32 MiB or a message too large to page return 413. An unfinished trailing
+   line is ignored. Use live SSE, not these cursors, for streaming responses.
+3. Send `POST …/open` only on user selection, not polling, background sync or
+   prefetch. A validated resume also records an open. The web UI uses metadata
+   deltas and records selections, but still starts Pi when reopening history.
+   Running processes and folder labels still use `/v1/sessions` and
+   `/v1/session-folders` respectively. Bind a mobile cache to the authenticated
+   account and erase it on logout; local eviction must not call server deletion.
+
+### Permanent deletion and optional retention
+
+Use the star on a saved row to protect it from cleanup. On an archived row,
+**Delete permanently** requires confirmation. The existing `sessions:delete`
+scope and archive routes **still only archive**. Permanent deletion requires
+`sessions:purge` (also granted by `*`) and the exact native ID in the header.
+It removes the saved JSONL, archive marker, folder assignment and indexed
+metadata, leaving a sync tombstone. It is not a recursive file cleanup: workspace
+files, `/mnt/data`, uploads, separate subagent histories, forks, backups and
+external archives are not removed. Do not automatically retry a failed DELETE;
+sync to check its outcome first.
+
+```nix
+services.agentbox.settings.piRpcApi.retention = {
+  enable = true;                 # default false
+  archiveAfterDays = 60;         # 0 disables automatic archive
+  deleteArchivedAfterDays = 0;   # default 0; set e.g. 90 ONLY to opt into deletion
+  cleanupIntervalHours = 24;     # also the delay until the first sweep
+};
+```
+
+Cleanup uses the latest of the file modification, explicit open and (for
+archives) archive marker times. Existing archives with no recorded opens are
+eligible based on their file and marker dates, including on the first sweep.
+Newly archived files are not purged in the same pass. Pinned, supervised and
+in-transition sessions are excluded. Cleanup requires Linux procfs and a
+unique, regular, single-link Pi v3 history; deletion also requires an empty
+regular archive marker. Use retention only for directories managed by one
+supervisor: it cannot observe an independent CLI reader or another server's
+active processes. This policy is separate from idle process shutdown.
 
 `POST /v1/history/:nativeId/move` relocates a saved conversation between Projects
 (profiles). Body is `{profile,targetProfile,folder?}` with `sessions:write`.

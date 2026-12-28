@@ -1789,6 +1789,7 @@ in
                         "browser:evidence"
                         "sessions:write"
                         "sessions:delete"
+                        "sessions:purge"
                       ]
                     );
                     default = [ "*" ];
@@ -1946,6 +1947,24 @@ in
             type = lib.types.nullOr (lib.types.listOf lib.types.str);
             default = null;
             description = "Optional command allowlist narrowing for discovered profiles.";
+          };
+        };
+        retention = {
+          enable = lib.mkEnableOption "periodic cleanup of inactive, unpinned Pi RPC history";
+          archiveAfterDays = lib.mkOption {
+            type = lib.types.ints.between 0 36500;
+            default = 60;
+            description = "Archive saved sessions this many days after last open or modification. Zero disables automatic archiving.";
+          };
+          deleteArchivedAfterDays = lib.mkOption {
+            type = lib.types.ints.between 0 36500;
+            default = 0;
+            description = "Permanently delete archived transcripts after this many days since archive, last open or modification (whichever is later). Zero disables deletion.";
+          };
+          cleanupIntervalHours = lib.mkOption {
+            type = lib.types.ints.between 1 168;
+            default = 24;
+            description = "Hours between history cleanup scans, including the delay before the first scan.";
           };
         };
         limits = {

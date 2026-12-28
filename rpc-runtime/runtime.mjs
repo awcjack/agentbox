@@ -6,7 +6,9 @@ import { homedir, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { createServer } from "node:http";
 import { normalize as normalizePath } from "node:path";
-import { normalizeSessionFolder, sessionFolderDirectory, writeSessionFolder, listSessionFolders, deleteSessionFolder, sessionFolderMatches, archiveHistory, listHistory, moveHistorySession, resolveHistorySession, rebaseHistorySession, createConversationHistory, ConversationHistoryError, conversationBranch, conversationDraft, NATIVE_SESSION_ID_RE } from "./history.mjs";
+import { createHistorySync, retentionAction } from "./history-sync.mjs";
+import { createHistoryPages, PageError } from "./history-pages.mjs";
+import { changeStoredHistory, normalizeSessionFolder, sessionFolderDirectory, writeSessionFolder, listSessionFolders, deleteSessionFolder, sessionFolderMatches, archiveHistory, listHistory, moveHistorySession, resolveHistorySession, rebaseHistorySession, createConversationHistory, ConversationHistoryError, conversationBranch, conversationDraft, NATIVE_SESSION_ID_RE } from "./history.mjs";
 import { isDeepStrictEqual } from "node:util";
 import { browseFolders, containsFolder, selectFolder } from "./folders.mjs";
 import { buildSandboxLaunch, SANDBOX_OUTPUT_PATH } from "./sandbox.mjs";
@@ -251,6 +253,7 @@ const SCOPES = new Set([
   "sessions:read",
   "sessions:write",
   "sessions:delete",
+  "sessions:purge",
   "browser:read",
   "browser:control",
   "browser:settings",
@@ -377,7 +380,16 @@ export function normalizeConfig(runtimeConfig, environment = process.env, depend
   // The managed browser extension owns validation of the browser section.
   assertKnownKeys(root, new Set(["version", "defaults", "servers", "piRpcApi", "browser"]), "runtime config");
   const raw = assertObject(root.piRpcApi, "piRpcApi");
-  assertKnownKeys(raw, new Set(["host", "port", "executable", "allowedOrigins", "auth", "allowedCommands", "profiles", "autoDiscoverProfiles", "limits", "sandbox"]), "piRpcApi");
+  assertKnownKeys(raw, new Set(["host", "port", "executable", "allowedOrigins", "auth", "allowedCommands", "profiles", "autoDiscoverProfiles", "limits", "sandbox", "retention"]), "piRpcApi");
+  const policy = raw.retention === undefined ? {} : assertObject(raw.retention, "piRpcApi.retention");
+  assertKnownKeys(policy, new Set(["enable", "archiveAfterDays", "deleteArchivedAfterDays", "cleanupIntervalHours"]), "piRpcApi.retention");
+  if (policy.enable !== undefined && typeof policy.enable !== "boolean") throw new Error("piRpcApi.retention.enable must be a boolean");
+  const retention = {
+    enable: policy.enable ?? false,
+    archiveAfterDays: integer(policy.archiveAfterDays, 60, "retention.archiveAfterDays", 0, 36500),
+    deleteArchivedAfterDays: integer(policy.deleteArchivedAfterDays, 0, "retention.deleteArchivedAfterDays", 0, 36500),
+    cleanupIntervalHours: integer(policy.cleanupIntervalHours, 24, "retention.cleanupIntervalHours", 1, 168),
+  };
   const sandboxRaw = raw.sandbox === undefined ? {} : assertObject(raw.sandbox, "piRpcApi.sandbox");
   assertKnownKeys(sandboxRaw, new Set(["enable", "nixBuilds", "executable", "readOnlyPaths", "readWritePaths", "sshAgentSocket", "sshKnownHostsPath"]), "piRpcApi.sandbox");
   if (sandboxRaw.enable !== undefined && typeof sandboxRaw.enable !== "boolean") {
@@ -739,6 +751,7 @@ export function normalizeConfig(runtimeConfig, environment = process.env, depend
     profiles,
     discoveredProfiles,
     refreshProfiles,
+    retention,
     limits,
     allowedOrigins: new Set(allowedOrigins),
   };
@@ -1825,6 +1838,59 @@ export function createRuntime(runtimeConfig, dependencies = {}) {
     catch { throw projectMcpUnavailable(); }
   };
 
+  const history = createHistorySync(dependencies.historyIndexDir ?? join(homedir(), ".pi", "agentbox-rpc-history"), now);
+  const historyPages = createHistoryPages(config.limits.maxRecordBytes);
+  function reserveHistory(id, allowLive = false) {
+    const key = `resume:${id.toLowerCase()}`;
+    if (creating.has(key) || conversationSources.has(key) || (!allowLive && [...sessions.values(), ...preparing]
+      .some(session => session.nativeSessionId.toLowerCase() === id.toLowerCase()))) {
+      throw new HttpError(409, "session_active", "End the session or wait for the current operation to finish.");
+    }
+    creating.add(key);
+    return () => creating.delete(key);
+  }
+
+  async function cleanHistory(profile, name, id, candidate) {
+    const release = reserveHistory(id);
+    try {
+      const access = history.activity(id);
+      if (access.pinned) throw new HttpError(409, "session_pinned", "Unpin the session first.");
+      // Recheck access and the profile under the same reservation as resume,
+      // moves and conversation replacement. Disk versions are rechecked below.
+      const action = candidate ? retentionAction({ ...candidate, ...access }, config.retention, now()) : "purge";
+      if (!action) return;
+      if (shuttingDown || profile !== config.profiles.get(name)) throw new HttpError(409, "history_conflict", "History ownership changed or the server is stopping.");
+      let changed;
+      try { changed = await changeStoredHistory(profile, name, id, action, candidate); }
+      catch { throw new HttpError(409, "history_conflict", "Requires unchanged, uniquely saved history and a valid archive for permanent deletion."); }
+      if (!changed) throw new HttpError(404, "session_not_found", "Saved session not found.");
+      if (action === "purge") history.forget(profile, name, id);
+    } finally { release(); }
+  }
+
+  let sweeping;
+  async function sweepHistory() {
+    for (const [name, profile] of config.profiles) {
+      if (shuttingDown) break;
+      if (!profile.sessionDir) continue;
+      let candidates;
+      try { candidates = await history.scan(profile, name); }
+      catch { process.stderr.write("pi-rpc: retention skipped an unavailable history index or incomplete scan\n"); continue; }
+      for (const candidate of candidates) {
+        if (shuttingDown) break;
+        if (!retentionAction(candidate, config.retention, now())) continue;
+        try { await cleanHistory(profile, name, candidate.id, candidate); }
+        catch (error) {
+          if (!["session_active", "session_pinned"].includes(error.code)) process.stderr.write("pi-rpc: retention skipped an unavailable or changed session\n");
+        }
+      }
+    }
+  }
+  function runRetention() {
+    if (!config.retention.enable || shuttingDown) return;
+    return sweeping ??= sweepHistory().finally(() => { sweeping = undefined; });
+  }
+
   const server = createServer(async (request, response) => {
     securityHeaders(response);
     try {
@@ -1978,6 +2044,57 @@ export function createRuntime(runtimeConfig, dependencies = {}) {
         } catch {
           throw new HttpError(409, "session_folders_unavailable", "session folder storage is inaccessible, over its directory limit, or could not be updated");
         }
+      }
+      if (url.pathname === "/v1/sync" && request.method === "GET") {
+        authenticate(request, config, "sessions:read");
+        const name = url.searchParams.get("profile"), profile = config.profiles.get(name);
+        if (!profile) throw new HttpError(400, "invalid_profile", "a configured profile is required");
+        let result;
+        try { result = await history.sync(profile, name, url.searchParams.get("cursor")); }
+        catch { throw new HttpError(503, "sync_unavailable", "History index or complete scan unavailable. Keep the previous checkpoint."); }
+        return json(response, 200, result);
+      }
+      const savedAction = /^\/v1\/history\/([^/]+)\/(messages|permanent|open|pin)$/.exec(url.pathname);
+      if (savedAction) {
+        const [, id, action] = savedAction;
+        authenticate(request, config, action === "messages" ? "sessions:read" : action === "permanent" ? "sessions:purge" : "sessions:write");
+        const name = url.searchParams.get("profile"), profile = config.profiles.get(name);
+        if (!profile) throw new HttpError(400, "invalid_profile", "a configured profile is required");
+        if (!NATIVE_SESSION_ID_RE.test(id)) throw new HttpError(400, "invalid_session", "an exact native session UUID is required");
+        if (request.method !== ({ messages: "GET", permanent: "DELETE", open: "POST", pin: "POST" })[action]) {
+          throw new HttpError(405, "method_not_allowed", "method not allowed");
+        }
+        if (action === "messages") {
+          for (const command of ["get_state", "get_entries"]) {
+            if (!profile.allowedCommands.has(command)) throw new HttpError(403, "command_forbidden", `History reads require allowed command ${command}`);
+          }
+          let page;
+          try { page = await historyPages(profile, name, id, url.searchParams); }
+          catch (error) {
+            if (error instanceof PageError) throw new HttpError(error.status, error.code, error.message);
+            throw new HttpError(409, "history_unavailable", "History changed or is not a supported Pi transcript.");
+          }
+          if (!page) throw new HttpError(404, "session_not_found", "Saved session not found.");
+          return json(response, 200, page);
+        }
+        if (action === "permanent") {
+          if (request.headers["x-pi-session-id"] !== id) throw new HttpError(400, "invalid_session_precondition", "Confirm the native UUID in X-Pi-Session-Id.");
+          await cleanHistory(profile, name, id);
+          response.statusCode = 204;
+          return response.end();
+        }
+        let pinned;
+        if (action === "pin") {
+          const body = await readJson(request, 128);
+          if (typeof body?.pinned !== "boolean" || Object.keys(body).length !== 1) throw new HttpError(400, "invalid_pin", "Expected {pinned: boolean}.");
+          pinned = body.pinned;
+        }
+        const release = reserveHistory(id, true);
+        try {
+          const live = [...sessions.values()].some(s => s.nativeSessionId === id && s.profileName === name && !s.exit);
+          if (!profile.sessionDir || (!live && !await resolveHistorySession(profile, id))) throw new HttpError(404, "session_not_found", "Saved session not found.");
+          return json(response, 200, history.mark(id, pinned));
+        } finally { release(); }
       }
       if (url.pathname === "/v1/history" && request.method === "GET") {
         authenticate(request, config, "sessions:read");
@@ -2135,6 +2252,12 @@ export function createRuntime(runtimeConfig, dependencies = {}) {
             }
           }
           if (body.resume && !resumePath) throw new HttpError(404, "resume_not_found", "an exact, unique Pi session for this profile was not found");
+          if (body.resume) {
+            try { history.mark(body.resume); }
+            catch {
+              if (config.retention.enable) throw new HttpError(503, "history_unavailable", "Cannot safely record session access.");
+            }
+          }
           if (shuttingDown) throw new HttpError(503, "shutting_down", "runtime is shutting down");
           if (folder !== undefined) {
             const owner = config.profiles.get(body.profile);
@@ -2651,6 +2774,8 @@ export function createRuntime(runtimeConfig, dependencies = {}) {
     }
   }, config.limits.cleanupIntervalMs);
   cleanupTimer.unref?.();
+  const retentionTimer = config.retention.enable && setInterval(runRetention, config.retention.cleanupIntervalHours * 3_600_000);
+  if (retentionTimer) retentionTimer.unref?.();
 
   async function listen() {
     if (server.listening) return server.address();
@@ -2669,6 +2794,7 @@ export function createRuntime(runtimeConfig, dependencies = {}) {
     closePromise = (async () => {
       shuttingDown = true;
       clearInterval(cleanupTimer);
+      if (retentionTimer) clearInterval(retentionTimer);
       for (const session of sessions.values()) {
         const clients = [...session.clients];
         session.clients.clear();
@@ -2681,6 +2807,8 @@ export function createRuntime(runtimeConfig, dependencies = {}) {
         : Promise.resolve();
       await Promise.allSettled([...sessions.values(), ...preparing].map((session) => session.stop("runtime_shutdown")));
       await closeServer;
+      await sweeping;
+      history.close();
       for (const session of sessions.values()) session.evidence?.dispose();
       postBroker?.close();
       clearTimeout(forceClose);
@@ -2689,7 +2817,7 @@ export function createRuntime(runtimeConfig, dependencies = {}) {
     return closePromise;
   }
 
-  return { config, server, sessions, listen, close };
+  return { config, server, sessions, listen, close, runRetention };
 }
 
 export const internals = { parentHasTask, readSubagentHistory, attachLfJsonReader, HARD_FORBIDDEN_COMMANDS, discoverWorkspaceProfiles, PROFILE_NAME_RE };

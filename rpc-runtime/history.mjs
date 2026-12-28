@@ -260,6 +260,64 @@ export async function archiveHistory(profile, id) {
   } finally { await handle?.close(); }
 }
 
+// The index is never authority to read or remove a file. Resolve this exact
+// native ID again, pin its parent and revalidate the opened file and header.
+export async function withNativeHistory(profile, id, operation) {
+  const path = await resolveHistorySession(profile, id);
+  if (!path) return null;
+  const root = resolve(path, "..");
+  const approved = [profile.sessionDir, ...(profile.extraSessionDirs ?? [])];
+  if (!approved.some(dir => dir && resolve(dir) === root) || await realpath(root) !== root) throw new Error("history directory changed");
+  const directory = await open(root, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
+  try {
+    const base = process.platform === "linux" ? `/proc/self/fd/${directory.fd}` : root;
+    const saved = join(base, basename(path));
+    const handle = await open(saved, READ_FLAGS);
+    try {
+      const parsed = await readHeader(handle, id, profile.cwd, profile.allowSubdirectories);
+      if (!parsed || parsed.info.nlink !== 1 || parsed.header.version !== 3) throw new Error("unsupported history");
+      const version = historyVersion(parsed.info);
+      const verify = async () => {
+        if (historyVersion(await lstat(saved)) !== version || await realpath(root) !== root) throw new Error("history changed");
+        const current = await lstat(root), pinned = await directory.stat();
+        if (current.dev !== pinned.dev || current.ino !== pinned.ino) throw new Error("history directory changed");
+      };
+      return await operation({ handle, info: parsed.info, saved, version, verify,
+        marker: join(base, `.archived-${id.toLowerCase()}`) });
+    } finally { await handle.close(); }
+  } finally { await directory.close(); }
+}
+
+// Only the supervisor's empty archive marker authorizes a permanent removal.
+// Delete the JSONL first: a failed unlink must never make it visible again.
+export async function changeStoredHistory(profile, profileName, id, action, expected) {
+  if (process.platform !== "linux") throw new Error("history cleanup requires procfs");
+  return withNativeHistory(profile, id, async ({ saved, marker, version, verify }) => {
+    if (expected && expected.version !== version) throw new Error("history changed");
+    if (action === "archive") {
+      await verify();
+      const file = await open(marker, "wx", 0o600);
+      await file.close();
+      return true;
+    }
+    if (action !== "purge") throw new Error("invalid history action");
+    const archive = await lstat(marker);
+    if (!archive.isFile() || archive.nlink !== 1 || archive.size !== 0
+      || (expected && expected.archivedAt !== archive.mtime.toISOString())) throw new Error("archive changed");
+    await verify();
+    await unlink(saved);
+    // Once the transcript is gone, still publish a tombstone even if a
+    // sidecar disappears or becomes inaccessible during cleanup.
+    for (const cleanup of [() => unlink(marker), () => removeSessionFolder(profile, profileName, id)]) {
+      try { await cleanup(); }
+      catch (error) {
+        if (error.code !== "ENOENT") process.stderr.write("pi-rpc: unable to remove a purged history sidecar\n");
+      }
+    }
+    return true;
+  });
+}
+
 // Relocate a persisted conversation into another profile's sessionDir, rewriting
 // the session header cwd so history discovery accepts it under the target. Folder
 // labels stay optional organizational metadata on the destination profile.
@@ -375,7 +433,13 @@ export async function moveHistorySession(sourceProfile, sourceProfileName, targe
   return { id, profile: targetProfileName, cwd: targetProfile.cwd, folder, archived };
 }
 
-export async function listHistory(profile, profileName, { includeArchived = false } = {}) {
+// An optional private index lets sync avoid rereading the header and tail of
+// every unchanged file. The filename alone is never a cache key.
+export function historyVersion(info) {
+  return createHash("sha256").update(JSON.stringify([info.dev, info.ino, info.size, info.mtimeMs, info.ctimeMs])).digest("base64url");
+}
+
+export async function listHistory(profile, profileName, { includeArchived = false, index } = {}) {
   if (!profile.sessionDir && !(Array.isArray(profile.extraSessionDirs) && profile.extraSessionDirs.length)) {
     return { sessions: [], truncated: false };
   }
@@ -386,6 +450,7 @@ export async function listHistory(profile, profileName, { includeArchived = fals
     if (error.code === "ENOENT") return { sessions: [], truncated: false };
     throw error;
   }
+  if (!roots.length && index?.size) throw new Error("indexed history storage unavailable");
   if (!roots.length) return { sessions: [], truncated: false };
   const files = [];
   let visited = 0, truncated = false;
@@ -393,7 +458,7 @@ export async function listHistory(profile, profileName, { includeArchived = fals
     let directory;
     try { directory = await opendir(root); }
     catch (error) {
-      if (error.code === "ENOENT") continue;
+      if (error.code === "ENOENT" && !index) continue;
       throw error;
     }
     for await (const entry of directory) {
@@ -404,15 +469,17 @@ export async function listHistory(profile, profileName, { includeArchived = fals
       if (!NATIVE_SESSION_ID_RE.test(id)) continue;
       const path = join(root, entry.name);
       try {
-        let archived = false;
-        try {
-          await lstat(join(root, `.archived-${id.toLowerCase()}`));
-          archived = true;
-        } catch (error) { if (error.code !== "ENOENT") throw error; }
-        if (archived && !includeArchived) continue;
+        let marker;
+        try { marker = await lstat(join(root, `.archived-${id.toLowerCase()}`)); }
+        catch (error) { if (error.code !== "ENOENT") throw error; }
+        if (marker && !includeArchived) continue;
         const info = await lstat(path);
-        if (info.isFile()) files.push({ path, id, archived, modified: info.mtimeMs });
-      } catch { /* A session can be removed while the directory is being scanned. */ }
+        if (info.isFile()) files.push({ path, id, archived: Boolean(marker), modified: info.mtimeMs,
+          ...(index && { version: historyVersion(info), archivedAt: marker?.mtime.toISOString() ?? null }) });
+      } catch (error) {
+        // A partial scan cannot establish deletions for a sync client.
+        if (index) throw error;
+      }
     }
     if (truncated) break;
   }
@@ -422,10 +489,20 @@ export async function listHistory(profile, profileName, { includeArchived = fals
   for (const file of files.slice(0, 1000)) {
     let handle;
     try {
+      const cached = index?.get(file.id);
+      if (cached && cached.version === file.version) {
+        if (seen.has(file.id)) { duplicates.add(file.id); continue; }
+        seen.add(file.id);
+        sessions.push({ ...cached, archived: file.archived, archivedAt: file.archivedAt });
+        continue;
+      }
       // Never follow a session-file symlink, or block on a replaced FIFO.
       handle = await open(file.path, READ_FLAGS);
       const parsed = await readHeader(handle, file.id, profile.cwd, profile.allowSubdirectories);
-      if (!parsed) continue;
+      if (!parsed) {
+        if (cached) throw new Error("indexed history unavailable");
+        continue;
+      }
       const { info, header, lines } = parsed;
       if (seen.has(header.id)) { duplicates.add(header.id); continue; }
       seen.add(header.id);
@@ -451,10 +528,15 @@ export async function listHistory(profile, profileName, { includeArchived = fals
         createdAt: Number.isFinite(created) ? new Date(created).toISOString() : info.mtime.toISOString(),
         modifiedAt: info.mtime.toISOString(),
         archived: file.archived,
+        ...(index && { version: historyVersion(info), archivedAt: file.archivedAt }),
       });
-    } catch { /* Discovery is best effort; corrupt/unreadable files are not sessions. */ }
+    } catch (error) {
+      if (index?.has(file.id)) throw error;
+      // Discovery is best effort for previously unknown, malformed histories.
+    }
     finally { await handle?.close(); }
   }
+  if (index && duplicates.size) throw new Error("ambiguous history");
   return { sessions: sessions.filter((session) => !duplicates.has(session.id)), truncated };
 }
 
@@ -553,6 +635,18 @@ export async function writeSessionFolder(root, profile, profileName, id, folder,
     // A losing import must report stored metadata, never the proposed label.
     return importOnly ? await readSessionFolder(path, id) : folder;
   } finally { await directory.close(); }
+}
+
+async function removeSessionFolder(profile, profileName, id) {
+  if (!NATIVE_SESSION_ID_RE.test(id)) throw new Error("invalid session ID");
+  const root = await historyDirectory(profile);
+  if (!root) return;
+  const storage = await openFolderStorage(root, false);
+  if (!storage) return;
+  try {
+    await unlink(`/proc/self/fd/${storage.fd}/${folderPrefix(profile, profileName)}${id}.json`)
+      .catch(error => { if (error.code !== "ENOENT") throw error; });
+  } finally { await storage.close(); }
 }
 
 export async function listSessionFolders(root, profile, profileName) {
