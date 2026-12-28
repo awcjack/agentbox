@@ -1039,7 +1039,15 @@ directory. API clients requesting an explicit cwd remain confined to the approve
 workspace root. Pi loads project `AGENTS.md` / `CLAUDE.md` from the session cwd. Sessions
 open in tabs, with independent drafts and background processes; closing a tab
 leaves Pi running, while End & archive stops it. Each sidebar row also offers
-Archive, including saved conversations without starting Pi. The compact sidebar
+Archive, including saved conversations without starting Pi. Saved rows can be
+pinned against automatic cleanup; archived rows have a separate confirmed
+permanent-delete action (`sessions:purge`). Automatic history cleanup is off by
+default. See [history sync and retention](rpc-runtime/README.md#synchronizing-saved-history-web-and-mobile)
+for the mobile delta API, storage limits and opt-in settings. The [native Android
+client](android/README.md) uses this API for offline reading, paged conversations,
+live chat and archive controls. It builds separately from the container.
+
+The compact sidebar
 retains nested conversation folders and shows running/unread indicators on the right. Native Pi history
 is separate from OpenCode: there is no OpenCode conversation conversion or
 automatic credential migration. Existing Pi auth/settings under `~/.pi/agent`
