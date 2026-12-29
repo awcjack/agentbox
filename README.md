@@ -636,7 +636,7 @@ parent conversation; give explicit context and assign disjoint files to writers.
 Prefer parallel exploration/review/tests, then reconcile and verify the results.
 Recursive delegation is disabled.
 
-`workflow.maxConcurrency` (default **4**, range **1..16**) is the ceiling across
+`workflow.maxConcurrency` (default **4**, range **1..100**) is the ceiling across
 all overlapping `task` calls in one session, excluding the parent. Excess jobs
 wait in a cancellation-aware FIFO queue. `task.concurrency` can further lower a
 single batch's parallelism; `maxJobs` (default **8**) limits batch size, not the

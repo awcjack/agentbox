@@ -13,6 +13,7 @@ const TASK_ENTRY = "pi-workflow.tasks"
 const SETTINGS_ENTRY = "pi-workflow.settings"
 const DEFAULT_CONFIG_PATH = "/etc/agentbox/pi-workflow.json"
 const DEFAULT_MAX_CONCURRENCY = 4
+const MAX_CONCURRENCY = 100
 const DEFAULT_MAX_JOBS = 8
 const DEFAULT_MAX_OUTPUT_BYTES = 64 * 1024
 const DEFAULT_MAX_STEPS = 20
@@ -149,7 +150,7 @@ function parseConfig(raw: string, path: string): WorkflowConfig {
   if (Object.keys(roles).length === 0) throw new Error(`${path} must define at least one role`)
 
   return {
-    maxConcurrency: positiveInteger(value.maxConcurrency, DEFAULT_MAX_CONCURRENCY, "maxConcurrency", 16),
+    maxConcurrency: positiveInteger(value.maxConcurrency, DEFAULT_MAX_CONCURRENCY, "maxConcurrency", MAX_CONCURRENCY),
     maxJobs: positiveInteger(value.maxJobs, DEFAULT_MAX_JOBS, "maxJobs", 32),
     maxOutputBytes: positiveInteger(value.maxOutputBytes, DEFAULT_MAX_OUTPUT_BYTES, "maxOutputBytes", 1024 * 1024),
     defaultMaxSteps,
@@ -304,7 +305,7 @@ export function createPiWorkflowExtension(dependencies: PiWorkflowDependencies =
         if (entry.type !== "custom") continue
         if (entry.customType === SETTINGS_ENTRY && isObject(entry.data) && entry.data.version === 1
           && (entry.data.maxConcurrency === null || (Number.isInteger(entry.data.maxConcurrency)
-            && (entry.data.maxConcurrency as number) >= 1 && (entry.data.maxConcurrency as number) <= 16))) {
+            && (entry.data.maxConcurrency as number) >= 1 && (entry.data.maxConcurrency as number) <= MAX_CONCURRENCY))) {
           maxConcurrency = entry.data.maxConcurrency as number | null
         }
         if (entry.customType === TODO_ENTRY && validTodoState(entry.data)) {
@@ -924,7 +925,7 @@ export function createPiWorkflowExtension(dependencies: PiWorkflowDependencies =
               required: ["role"],
             },
           },
-          concurrency: { type: "number", minimum: 1, maximum: 16, description: "Per-call parallelism, additionally bounded by the shared session limit and managed cap" },
+          concurrency: { type: "number", minimum: 1, maximum: MAX_CONCURRENCY, description: "Per-call parallelism, additionally bounded by the shared session limit and managed cap" },
         },
       },
       async execute(_toolCallId, params: any, signal, onUpdate, ctx) {

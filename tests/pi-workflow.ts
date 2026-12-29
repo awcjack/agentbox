@@ -922,8 +922,33 @@ assert.match(notices.at(-1)!.text, /concurrency: 2 .*session: default/)
 await shared.handler("session_tree")({}, context([]))
 await settings()
 assert.match(notices.at(-1)!.text, /session: default/)
+// Managed config, tool schema and persisted branch settings share the same ceiling.
+const highCap = harness({
+  readFile: async () => JSON.stringify({ maxConcurrency: 100, roles: { scout: {} } }),
+  getPiInvocation: (args: string[]) => ({ command: "/exact/pi", args }),
+  spawn: successfulSpawn,
+})
+assert.equal(highCap.tools.get("task").parameters.properties.concurrency.maximum, 100)
+const highSettings = highCap.registeredCommands.get("agentbox-subagents").handler
+await highSettings("100", settingsContext)
+const savedMax = highCap.entries.at(-1)
+assert.equal(savedMax.data.maxConcurrency, 100)
+await highCap.handler("session_start")({}, context([savedMax, { ...savedMax, data: { version: 1, maxConcurrency: 101 } }]))
+await highSettings("status", settingsContext)
+assert.match(notices.at(-1)!.text, /concurrency: 100 .*session: 100/)
+peakActive = 0
+await Promise.all(Array.from({ length: 13 }, (_, index) => highCap.tools.get("task").execute(`high-${index}`, {
+  jobs: Array.from({ length: 8 }, (_, job) => ({ role: "scout", prompt: `${index}/${job}` })),
+}, undefined, undefined, context())))
+assert.equal(peakActive, 100, "overlapping batches must share the 100-worker ceiling")
+assert.equal(active, 0)
+await highSettings("101", settingsContext)
+assert.equal(notices.at(-1)!.level, "error")
+const excessive = harness({ readFile: async () => JSON.stringify({ maxConcurrency: 101, roles: { scout: {} } }) })
+await excessive.registeredCommands.get("agentbox-subagents").handler("status", settingsContext)
+assert.match(notices.at(-1)!.text, /maxConcurrency must be an integer from 1 to 100/)
 // Old overrides can never raise a newly lowered managed cap.
-await shared.handler("session_start")({}, context([{ ...savedSetting, data: { version: 1, maxConcurrency: 16 } }]))
+await shared.handler("session_start")({}, context([savedMax]))
 await settings()
 assert.match(notices.at(-1)!.text, /concurrency: 2/)
 assert.ok(shared.tools.get("task").promptGuidelines.length >= 5)
