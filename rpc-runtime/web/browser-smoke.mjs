@@ -571,6 +571,27 @@ async function recoverySmoke() {
       assert.equal(await el("prompt").inputValue(), "", "refresh does not persist drafts");
       assert.equal(writes(), before, "refresh restoration does not start sessions or replay writes");
 
+      // A suspended remembered login must not recreate a credential cleared by another tab.
+      const connected = await context.newPage();
+      await connected.goto(origin);
+      await connected.locator("#login-dialog").waitFor({ state: "hidden" });
+      const peer = await context.newPage();
+      await peer.route("**/v1/sessions", route => route.abort("failed"));
+      await peer.goto(origin);
+      await peer.getByRole("alert").filter({ hasText: "retrying automatically" }).waitFor();
+      await sidebar(); await el("logout").click();
+      await peer.unroute("**/v1/sessions");
+      await peer.locator("#login-submit:enabled").waitFor({ state: "attached" });
+      assert.equal(await peer.evaluate(() => localStorage.getItem("agentbox.pi.auth-token.v1")), null, "logout survives a pending remembered login");
+      assert.equal(await peer.locator("#login-dialog").isVisible(), true);
+      await connected.locator("#login-dialog").waitFor({ state: "visible" });
+      assert.equal(await connected.locator(".session-item").count(), 0, "logout clears another remembered workspace");
+      await connected.close(); await peer.close();
+      await el("remember-token").check(); await login(page);
+      for (const id of ids) {
+        await sidebar(); await page.locator(`.session-project [data-session-key="runtime:${id}"]`).click(); await ready();
+      }
+
       // Closing a tab, last-tab close and explicit logout stay closed on reload.
       if (mobile) {
         await el("open-tabs").click();
@@ -588,6 +609,15 @@ async function recoverySmoke() {
       await sidebar(); await el("logout").click();
       assert.equal(await page.evaluate(() => sessionStorage.getItem("agentbox.pi.open-tabs.v1")), null);
       assert.equal(await page.evaluate(() => localStorage.getItem("agentbox.pi.auth-token.v1")), null);
+      await login(page, "invalid\u2603");
+      assert.match(await el("login-error").textContent(), /printable ASCII/);
+      await page.route("**/v1/sessions", route => route.abort("failed"));
+      await el("token").fill("smoke-token"); await el("login-submit").click();
+      await page.getByRole("alert").filter({ hasText: "retrying automatically" }).waitFor();
+      await el("cancel-login").click();
+      await page.unroute("**/v1/sessions");
+      assert.equal(await el("token").isEnabled(), true);
+      assert.equal(await el("token").inputValue(), "");
       await login(page); // Default login still never stores a credential.
       await sidebar(); await el("new-session").click();
       await el("new-name").fill("Manual login restore"); await el("create-session").click(); await ready();

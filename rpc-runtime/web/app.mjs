@@ -14,7 +14,7 @@ import { mountContextWindow } from "./context-window.mjs";
 import { readAttachments, attachmentMessage, uploadAttachments, initComposerFileDrop } from "./attachments.mjs";
 import { sessionTitle } from "./session-title.mjs";
 import { modelKey, readHiddenModels, saveHiddenModels, visibleModels } from "./model-visibility.mjs";
-import { readRememberedToken, saveRememberedToken, clearRememberedToken } from "./auth-storage.mjs";
+import { STORAGE_KEY, isRememberableToken, readRememberedToken, saveRememberedToken, clearRememberedToken } from "./auth-storage.mjs";
 import { readTabs, saveTabs, clearTabs } from "./tab-storage.mjs";
 import { isConnectionInterruption, waitForReconnect } from "./connection.mjs";
 import { transcriptCursor, invalidateTranscript, applyTranscriptEvent } from "./transcript-cache.mjs";
@@ -3063,7 +3063,24 @@ async function attachImages(files) {
   finally { ctx.record.readingImages = false; if (current?.record === ctx.record) updateControls(); }
 }
 
+let usesRememberedToken = false;
+function checkRememberedLogin() {
+  if (!usesRememberedToken || readRememberedToken(preferenceStorage) === token) return true;
+  logout("The saved login changed in another tab. Log in again.", { clearRemembered: false });
+  return false;
+}
+window.addEventListener("storage", (event) => {
+  if (event.storageArea === preferenceStorage && (event.key === STORAGE_KEY || event.key === null)) checkRememberedLogin();
+});
+// Cached pages can miss storage events while suspended. Check before resuming reads.
+window.addEventListener("pageshow", checkRememberedLogin);
+function setLoginBusy(busy) {
+  $("token").disabled = $("remember-token").disabled = $("login-submit").disabled = busy;
+  $("cancel-login").hidden = !busy;
+}
 function logout(message = "", { clearRemembered = true, clearNavigation = true } = {}) {
+  const previousToken = token;
+  usesRememberedToken = false;
   closeMobileTabs();
   if (clearNavigation) { clearTabs(tabStorage); pendingTabs = null; }
   closeContextPane(); // Release with the old credential/identity before clearing auth.
@@ -3089,23 +3106,25 @@ function logout(message = "", { clearRemembered = true, clearNavigation = true }
   $("profile-filter").replaceChildren(element("option", "", "All profiles")); $("profile-filter").firstChild.value = "";
   $("new-folder").value = ""; $("new-folder-create").value = ""; $("new-folder-create-wrap").hidden = true; $("folder-name").value = ""; $("session-folder-options").replaceChildren(); $("new-dialog").close(); $("folder-dialog").close(); closeContextPane(); drawer(false); showNotice("");
   sessionDrag.cancel();
-  if (clearRemembered) {
-    clearRememberedToken(preferenceStorage);
-    const remember = $("remember-token");
-    if (remember) remember.checked = false;
+  // Never remove a replacement login saved by a different tab.
+  if (clearRemembered && previousToken && !clearRememberedToken(preferenceStorage, previousToken)) {
+    message = "Could not clear the saved login. Clear site data before leaving this device.";
   }
+  $("remember-token").checked = false;
   renderMessages(); renderSessions(); updateControls(); setNetwork("", "Not connected");
-  $("login-error").textContent = message; $("login-error").hidden = !message; $("login-submit").disabled = false;
+  $("login-error").textContent = message; $("login-error").hidden = !message; setLoginBusy(false);
   if (!$("login-dialog").open) $("login-dialog").showModal();
+  $("token").focus();
 }
-async function connectWithToken(nextToken, { remember = false } = {}) {
+async function connectWithToken(nextToken, { remember = false, restoring = false } = {}) {
   const value = String(nextToken || "").trim();
   $("token").value = "";
   const rememberBox = $("remember-token");
   if (rememberBox) rememberBox.checked = remember;
-  if (!value || /\s/.test(value)) { logout("Enter a bearer token without whitespace."); return; }
+  if (!isRememberableToken(value)) { logout("Enter a printable ASCII bearer token without whitespace."); return; }
   token = value;
-  const ownEpoch = ++epoch; $("login-submit").disabled = true; $("login-error").hidden = true;
+  usesRememberedToken = restoring;
+  const ownEpoch = ++epoch; setLoginBusy(true); $("login-error").hidden = true;
   try {
     let result, failures = 0;
     while (ownEpoch === epoch) {
@@ -3127,8 +3146,12 @@ async function connectWithToken(nextToken, { remember = false } = {}) {
     const version = listVersion;
     await refreshProjects(() => ownEpoch === epoch && version === listVersion);
     if (ownEpoch !== epoch) return;
-    if (remember) saveRememberedToken(preferenceStorage, token);
-    else clearRememberedToken(preferenceStorage);
+    // Automatic retries may finish after logout elsewhere. Only a fresh explicit
+    // opt-in may persist credentials; never write back a restored credential.
+    if (restoring) {
+      if (!checkRememberedLogin()) return;
+    } else if (remember) usesRememberedToken = saveRememberedToken(preferenceStorage, token);
+    else clearRememberedToken(preferenceStorage, token);
     const restored = pendingTabs;
     pendingTabs = null;
     if (restored) openTabs = restored.ids.filter((id) => sessions.some((session) => session.id === id));
@@ -3136,15 +3159,17 @@ async function connectWithToken(nextToken, { remember = false } = {}) {
     const selected = sessions.find((session) => session.id === restored?.selected && openTabs.includes(session.id))
       || sessions.find((session) => session.id === openTabs[0]);
     if (selected) activate(selected);
+    if (remember && !usesRememberedToken) showNotice("Browser storage is unavailable. This login will only last in this tab.", true);
     refreshFolders(true); refreshSessions(); scheduleSessionPoll();
   } catch (error) { if (ownEpoch === epoch) logout(error.message, { clearRemembered: error.status === 401, clearNavigation: error.status === 401 }); }
-  finally { if (ownEpoch === epoch) $("login-submit").disabled = false; }
+  finally { if (ownEpoch === epoch) setLoginBusy(false); }
 }
 $("login-form").addEventListener("submit", (event) => {
   event.preventDefault(); if ($("login-submit").disabled) return;
   void connectWithToken($("token").value, { remember: Boolean($("remember-token")?.checked) });
 });
 $("login-dialog").addEventListener("cancel", (event) => event.preventDefault());
+$("cancel-login").addEventListener("click", () => logout());
 $("logout").addEventListener("click", () => logout());
 $("new-session").addEventListener("click", () => openNew());
 $("cancel-new").addEventListener("click", () => $("new-dialog").close());
@@ -3275,6 +3300,8 @@ window.addEventListener("pagehide", () => {
   clearTimeout(sessionPoll); clearTimeout(folderPoll);
 });
 window.addEventListener("pageshow", (event) => { if (event.persisted) recoverConnection(); });
-const rememberedToken = readRememberedToken(preferenceStorage);
 logout("", { clearRemembered: false, clearNavigation: false });
-if (rememberedToken) void connectWithToken(rememberedToken, { remember: true });
+{
+  const rememberedToken = readRememberedToken(preferenceStorage);
+  if (rememberedToken) void connectWithToken(rememberedToken, { remember: true, restoring: true });
+}

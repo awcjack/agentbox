@@ -24,8 +24,9 @@ export function saveRememberedToken(storage, token) {
   }
 }
 
-export function clearRememberedToken(storage) {
+export function clearRememberedToken(storage, expected) {
   try {
+    if (expected !== undefined && storage?.getItem(STORAGE_KEY) !== expected) return true;
     storage?.removeItem?.(STORAGE_KEY);
     return true;
   } catch {

@@ -225,6 +225,8 @@ test("login catalog 401 logs out before persisting credentials or marking the UI
     });
     let saves = 0, connected = 0, closed = 0, logouts = 0;
     h.preferenceStorage = {};
+    h.isRememberableToken = () => true;
+    h.setLoginBusy = () => {};
     h.saveRememberedToken = () => saves++;
     h.clearRememberedToken = () => {};
     h.setNetwork = () => connected++;

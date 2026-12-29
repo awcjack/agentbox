@@ -191,7 +191,11 @@ sidebar preferences and model visibility remain available in the modal.
   or a rejected token; reload restores the session. Credentials never enter
   cookies, sessionStorage, IndexedDB, or a service worker. Temporary connection/VPN
   failures retain the remembered token and retry login automatically; a rejected
-  token (401) clears it. Display preferences
+  token (401) clears it. **Cancel and forget login** stops a pending connection.
+  Logging out or replacing a remembered login signs out other tabs using that
+  saved login, including tabs retrying a connection. This clears their unsent
+  drafts. It does not revoke the token at the server. Recents store only session
+  IDs and profile names, not titles or prompt text. Display preferences
   also use local storage; session folder assignments are server-side (legacy local
   assignments are removed after import).
 - Model selection, Enter to send, Shift+Enter for a newline, IME-safe input,

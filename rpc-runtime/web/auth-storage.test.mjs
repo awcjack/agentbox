@@ -27,7 +27,9 @@ test("remembered tokens round-trip through browser storage", () => {
   assert.equal(saveRememberedToken(storage, "memory-only"), true);
   assert.equal(store.get(STORAGE_KEY), "memory-only");
   assert.equal(readRememberedToken(storage), "memory-only");
-  assert.equal(clearRememberedToken(storage), true);
+  assert.equal(clearRememberedToken(storage, "older-login"), true);
+  assert.equal(readRememberedToken(storage), "memory-only", "a stale logout must not remove a replacement login");
+  assert.equal(clearRememberedToken(storage, "memory-only"), true);
   assert.equal(store.has(STORAGE_KEY), false);
   assert.equal(readRememberedToken(storage), "");
 });

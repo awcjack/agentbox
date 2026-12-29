@@ -28,7 +28,7 @@ function harness() {
     closeContextPane(options) { assert.equal(options.remember, true); calls.pane++; },
     setNetwork(status, label) { calls.network = [status, label]; },
   });
-  vm.runInContext(source.slice(source.indexOf("let lastRecovery = 0;"), source.indexOf("const rememberedToken =")), h);
+  vm.runInContext(source.slice(source.indexOf("let lastRecovery = 0;"), source.indexOf('logout("", { clearRemembered: false')), h);
   return { h, calls, record, emit: (type, fields = {}, target = window) => target.dispatchEvent(Object.assign(new Event(type), fields)) };
 }
 
