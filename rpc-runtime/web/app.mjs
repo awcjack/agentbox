@@ -2,7 +2,7 @@ import { ApiError, retryCatalogRead, createTransport, eventCursor, messageKey, m
 import { copyText, element, imageSource, renderMarkdown } from "./markdown.mjs";
 import { renderSubagents } from "./subagents.mjs";
 import { mountSubagentViewer } from "./subagent-viewer.mjs";
-import { compareArchivedSessions, resolveRecentEntries, initSidebarResize, sessionActivitySymbol, sessionFolderKey, normalizeFolder, readSessionFolders, saveSessionFolders, readPinnedFolders, savePinnedFolders, pinnedFoldersForProfile, initSessionDragDrop, folderOpenKey, isFolderOpen, partitionFolderEntries, partitionProjectEntries } from "./sidebar.mjs";
+import { compareArchivedSessions, recentIdentity, resolveRecentEntries, initSidebarResize, sessionActivitySymbol, sessionFolderKey, normalizeFolder, readSessionFolders, saveSessionFolders, readPinnedFolders, savePinnedFolders, pinnedFoldersForProfile, initSessionDragDrop, folderOpenKey, isFolderOpen, partitionFolderEntries, partitionProjectEntries } from "./sidebar.mjs";
 import { attentionTitle, createAttentionTracker } from "./attention.mjs";
 import { canGroupActions, toolPreview, toolState } from "./tool-display.mjs";
 import { retryState, retryLabel } from "./retry-state.mjs";
@@ -75,8 +75,12 @@ try { hideProfile = preferenceStorage?.getItem(hideProfileKey) === "true"; } cat
 try {
   const raw = preferenceStorage?.getItem(recentsKey);
   const parsed = raw ? JSON.parse(raw) : [];
-  if (Array.isArray(parsed)) recentSessions = parsed.filter((entry) => entry && typeof entry.id === "string").slice(0, 12);
-} catch { recentSessions = []; }
+  if (Array.isArray(parsed)) {
+    recentSessions = parsed.map(recentIdentity).filter(Boolean).slice(0, 12);
+    const sanitized = JSON.stringify(recentSessions);
+    if (raw !== sanitized) preferenceStorage.setItem(recentsKey, sanitized);
+  }
+} catch { /* Keep usable in-memory identifiers if storage is unavailable. */ }
 $("profile-section").hidden = hideProfile;
 $("hide-profile-section").checked = hideProfile;
 const api = createTransport(() => token);
@@ -1168,15 +1172,8 @@ function renderContent(parent, content, markdownOptions) {
   }
 }
 function rememberRecent(session) {
-  if (!session?.id) return;
-  const entry = {
-    id: session.id,
-    nativeSessionId: session.nativeSessionId,
-    title: displayTitle(session),
-    profile: session.profile || "",
-    historical: Boolean(session.archived),
-    at: Date.now(),
-  };
+  const entry = recentIdentity(session);
+  if (!entry) return;
   recentSessions = [entry, ...recentSessions.filter((item) => item.id !== entry.id)].slice(0, 12);
   try { preferenceStorage?.setItem(recentsKey, JSON.stringify(recentSessions)); } catch { /* Browser storage may be blocked. */ }
 }

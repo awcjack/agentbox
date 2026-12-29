@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
-  compareArchivedSessions, resolveRecentEntries, initSidebarResize, initSessionDragDrop, sessionActivitySymbol,
+  compareArchivedSessions, recentIdentity, resolveRecentEntries, initSidebarResize, initSessionDragDrop, sessionActivitySymbol,
   sessionFolderKey, normalizeFolder, readSessionFolders, saveSessionFolders,
   readPinnedFolders, savePinnedFolders, pinnedFoldersForProfile, folderOpenKey, isFolderOpen,
   partitionFolderEntries, partitionProjectEntries,
@@ -43,6 +43,14 @@ test("archive sorting supports older servers and keeps equal creation dates stab
   const legacy = { modifiedAt: "2026-01-01T00:00:00.000Z" };
   const unknown = { name: "Unknown date" };
   assert.deepEqual([unknown, legacy, first, second].sort(compareArchivedSessions), [first, second, legacy, unknown]);
+});
+
+test("Recents retain only identifiers, even for legacy entries with a prompt-derived title", () => {
+  const identity = { id: "runtime", nativeSessionId: "native", profile: "default" };
+  assert.deepEqual(recentIdentity({ ...identity, title: "private prompt", name: "private session", messages: ["private"] }), identity);
+  assert.deepEqual(recentIdentity({ id: "old", profile: {}, nativeSessionId: [] }), { id: "old" });
+  assert.equal(recentIdentity(null), null);
+  assert.equal(recentIdentity({ id: {} }), null);
 });
 
 test("recents prefer live sessions and keep resumeable history", () => {

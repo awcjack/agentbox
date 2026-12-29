@@ -600,9 +600,13 @@ async function recoverySmoke() {
       assert.equal(await page.evaluate(() => localStorage.getItem("agentbox.pi.auth-token.v1")), null);
       await login(page); await ready();
       assert.deepEqual(await tabIds(), manualIds, "manual login restores accessible tabs only");
-      await page.evaluate(() => localStorage.setItem("agentbox.pi.auth-token.v1", "rejected-fixture-token"));
+      await page.evaluate(() => {
+        localStorage.setItem("agentbox.pi.recents.v1", JSON.stringify([{ id: "old", title: "private prompt" }]));
+        localStorage.setItem("agentbox.pi.auth-token.v1", "rejected-fixture-token");
+      });
       await page.reload();
       await until(() => el("login-error").textContent().then((text) => text.includes("Invalid smoke token")), "rejected remembered login");
+      assert.deepEqual(await page.evaluate(() => JSON.parse(localStorage.getItem("agentbox.pi.recents.v1"))), [{ id: "old" }], "old title removed even before successful login");
       assert.equal(await page.evaluate(() => localStorage.getItem("agentbox.pi.auth-token.v1")), null);
       assert.equal(await page.evaluate(() => sessionStorage.getItem("agentbox.pi.open-tabs.v1")), null);
       assert.deepEqual(errors, []);
@@ -2018,7 +2022,9 @@ try {
       if (label === "mobile") await page.locator("#close-drawer").click();
       await drawerClosed();
       await until(() => group.locator(".tool-detail[open]").count().then((count) => count === 1), "expanded action survives refresh");
-      assert.deepEqual(await page.evaluate(() => ({ local: Object.keys(localStorage).filter((key) => !["agentbox.pi.session-folders.v1", "agentbox.pi.pinned-folders.v1"].includes(key)).sort(), session: Object.keys(sessionStorage), cookies: document.cookie })), { local: ["agentbox.pi.hidden-models.v1", "agentbox.pi.hide-profile.v1"], session: ["agentbox.pi.open-tabs.v1"], cookies: "" }, "only preferences and tab IDs persist, not auth or drafts");
+      assert.deepEqual(await page.evaluate(() => ({ local: Object.keys(localStorage).filter((key) => !["agentbox.pi.session-folders.v1", "agentbox.pi.pinned-folders.v1", "agentbox.pi.clear-folder-structure.v1", "agentbox.pi.recents.v1"].includes(key)).sort(), session: Object.keys(sessionStorage), cookies: document.cookie })), { local: ["agentbox.pi.hidden-models.v1", "agentbox.pi.hide-profile.v1"], session: ["agentbox.pi.open-tabs.v1"], cookies: "" }, "only preferences and tab IDs persist, not auth or drafts");
+      const recentKeys = await page.evaluate(() => JSON.parse(localStorage.getItem("agentbox.pi.recents.v1")).map(Object.keys));
+      assert.ok(recentKeys.length && recentKeys.every(keys => keys.every(key => ["id", "nativeSessionId", "profile"].includes(key))), "Recents only store identifiers");
       assert.equal(await page.evaluate(() => localStorage.getItem("agentbox.pi.auth-token.v1")), null, "default login does not store auth");
       await openSidebar(); await page.locator("#logout").click(); await page.locator("#login-dialog").waitFor();
       assert.equal(await page.locator("#token").inputValue(), "");

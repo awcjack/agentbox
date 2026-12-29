@@ -19,6 +19,16 @@ export function compareArchivedSessions(a, b) {
   return String(b.createdAt || b.modifiedAt || "").localeCompare(String(a.createdAt || a.modifiedAt || ""));
 }
 
+// A display title can be derived from the first prompt. Resolve it only from
+// the current authenticated session list, never from persistent storage.
+export function recentIdentity(session) {
+  if (typeof session?.id !== "string" || !session.id) return null;
+  const entry = { id: session.id };
+  if (typeof session.nativeSessionId === "string") entry.nativeSessionId = session.nativeSessionId;
+  if (typeof session.profile === "string") entry.profile = session.profile;
+  return entry;
+}
+
 // Resolve browser Recents against live + history. Archived conversations belong
 // under Archived, not Recents, even when includeArchived history still lists them.
 export function resolveRecentEntries(recentSessions, {
