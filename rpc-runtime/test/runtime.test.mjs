@@ -3,7 +3,8 @@ import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { EventEmitter, once } from "node:events";
 import { readFileSync } from "node:fs";
-import { appendFile, chmod, link, mkdir, mkdtemp, readFile, rename, rm, stat, symlink, utimes, writeFile } from "node:fs/promises";
+import { appendFile, chmod, copyFile, link, mkdir, mkdtemp, readFile, rename, rm, stat, symlink, utimes, writeFile } from "node:fs/promises";
+import { createServer as createSocketServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Duplex, PassThrough } from "node:stream";
@@ -144,6 +145,109 @@ test("enabled sandbox wraps Pi and creates session storage before launch", { ski
     const sources = args.flatMap((arg, i) => arg === "--bind" && args[i + 1].startsWith(sessionDir) ? [args[i + 1]] : []);
     assert.deepEqual(sources, [join(sessionDir, `${native}.jsonl`), join(sessionDir, ".families", native)]);
   }
+});
+
+test("live checkpoints survive abrupt and orderly shutdown without replaying interrupted work", { skip: process.platform !== "linux" }, async t => {
+  const root = await mkdtemp(join(tmpdir(), "pi-restart-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const cwd = join(root, "project"), sessionDir = join(root, "sessions");
+  await mkdir(cwd);
+  const cfg = config({
+    restoreSessions: true, sandbox: { enable: true, executable: "/bin/bwrap" },
+    profiles: { default: { cwd, sessionDir } },
+  });
+  const options = { historyIndexDir: join(root, "index"), realpath: sandboxRealpath };
+  const first = await fixture(t, cfg, options);
+  const busy = await createSession(first.baseUrl, {});
+  const idle = await createSession(first.baseUrl, {});
+  const exited = await createSession(first.baseUrl, {});
+  const ended = await createSession(first.baseUrl, {});
+  first.children[0].output({ type: "agent_start" });
+  first.children[2].emit("exit", 1, null);
+  assert.equal((await request(first.baseUrl, `/v1/sessions/${ended}`, { method: "DELETE" })).response.status, 204);
+  // Capture only what was durable BEFORE close, as with a container SIGKILL.
+  const crash = join(root, "crash");
+  await mkdir(crash, { mode: 0o700 });
+  await copyFile(join(options.historyIndexDir, "history.sqlite"), join(crash, "history.sqlite"));
+  await first.runtime.close();
+  const second = await fixture(t, cfg, { ...options, historyIndexDir: crash });
+  const live = (await request(second.baseUrl, "/v1/sessions")).body.sessions;
+  assert.deepEqual(live.map(s => s.nativeSessionId), [busy, idle]);
+  assert.deepEqual(live.map(s => s.restoredFrom), [busy, idle]);
+  for (const [i, session] of live.entries()) {
+    assert.notEqual(session.id, session.nativeSessionId);
+    assert.equal(session.status, "running");
+    assert.deepEqual(session.pendingUi, []);
+    assert.equal(second.children[i].input, "");
+    const { file, args, options } = second.spawns[i];
+    assert.equal(file, SANDBOX_STORE_EXECUTABLE);
+    assert.equal(args[args.indexOf("--session") + 1], join(sessionDir, `${session.nativeSessionId}.jsonl`));
+    assert.equal(options.env.PI_RPC_FRESH_SESSION_ID, undefined);
+    assert.equal(options.env.PI_POST_RESUME, "stage");
+  }
+  assert.equal((await request(second.baseUrl, "/v1/sessions", { method: "POST", body: { resume: busy } })).body.error.code, "resume_in_use");
+  await second.runtime.sessions.get(live[1].id).stop("idle_cleanup");
+  await second.runtime.close();
+  const third = await fixture(t, cfg, { ...options, historyIndexDir: crash });
+  const again = (await request(third.baseUrl, "/v1/sessions")).body.sessions;
+  assert.deepEqual(again.map(s => [s.nativeSessionId, s.restoredFrom]), [[busy, live[0].id]]);
+  assert.equal(third.children[0].input, "");
+  assert.ok(!again.some(s => s.nativeSessionId === exited));
+});
+
+test("recovery waits for the boot script's SSH socket and still uses sandbox validation", { skip: process.platform !== "linux" }, async t => {
+  const root = await mkdtemp(join(tmpdir(), "pi-ssh-boot-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const cwd = join(root, "project"), sessionDir = join(root, "sessions"), sshAgentSocket = join(root, "agent.sock");
+  const sshKnownHostsPath = join(root, "known_hosts");
+  await mkdir(cwd);
+  await writeFile(sshKnownHostsPath, "fixture\n");
+  const cfg = config({
+    restoreSessions: true, sandbox: { enable: true, executable: "/bin/bwrap", sshAgentSocket, sshKnownHostsPath },
+    profiles: { default: { cwd, sessionDir, sshAgentForwarding: true } },
+  });
+  const options = { historyIndexDir: join(root, "index"), realpath: sandboxRealpath };
+  const agent = createSocketServer();
+  t.after(() => agent.close());
+  agent.listen(sshAgentSocket);
+  await once(agent, "listening");
+  const first = await fixture(t, cfg, options);
+  const id = await createSession(first.baseUrl, {});
+  await first.runtime.close();
+  await new Promise(resolve => agent.close(resolve));
+  const timer = setTimeout(() => agent.listen(sshAgentSocket), 150);
+  t.after(() => clearTimeout(timer));
+  const second = await fixture(t, cfg, options);
+  assert.deepEqual([...second.runtime.sessions.values()].map(s => s.nativeSessionId), [id]);
+  assert.ok(second.spawns[0].args.includes(sshAgentSocket));
+});
+
+test("recovery skips missing and archived histories and honors the current limit and opt-out", async t => {
+  const root = await mkdtemp(join(tmpdir(), "pi-restart-filter-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const sessionDir = join(root, "sessions"), options = { historyIndexDir: join(root, "index") };
+  await mkdir(sessionDir);
+  const cfg = config({ restoreSessions: true, profiles: { default: { cwd: "/workspace", sessionDir } } });
+  const first = await fixture(t, cfg, options);
+  const ids = [];
+  for (let i = 0; i < 4; i++) {
+    const id = await createSession(first.baseUrl, {});
+    ids.push(id);
+    if (i) await writeFile(join(sessionDir, `${id}.jsonl`), JSON.stringify({ type: "session", version: 3, id, cwd: "/workspace" }) + "\n");
+  }
+  await first.runtime.close();
+  await writeFile(join(sessionDir, `.archived-${ids[1]}`), "");
+  cfg.piRpcApi.limits.maxSessions = 1;
+  const second = await fixture(t, cfg, options);
+  assert.deepEqual([...second.runtime.sessions.values()].map(s => s.nativeSessionId), [ids[2]]);
+  await second.runtime.close();
+  cfg.piRpcApi.restoreSessions = false;
+  const disabled = await fixture(t, cfg, options);
+  assert.equal(disabled.spawns.length, 0);
+  await disabled.runtime.close();
+  cfg.piRpcApi.restoreSessions = true;
+  const enabled = await fixture(t, cfg, options);
+  assert.equal(enabled.spawns.length, 0, "disabled recovery clears stale checkpoints");
 });
 
 test("first sandboxed resume tolerates NUL padding and incomplete JSONL records without rewriting history", { skip: process.platform !== "linux" }, async (t) => {

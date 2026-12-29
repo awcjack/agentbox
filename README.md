@@ -965,6 +965,11 @@ On NixOS, switching to a different `services.agentbox.image` store path
 recreates the running container after the image loads. Updating a flake pin
 without changing the image does not by itself restart the container.
 
+The Nix modules enable `settings.piRpcApi.restoreSessions` by default. When
+Pi RPC starts again, it [reopens previously live conversations](rpc-runtime/README.md#reopening-live-sessions)
+as idle processes, not by rerunning interrupted work. The first upgrade from
+an older supervisor still requires manual resume because it had no checkpoint.
+
 RPC is disabled by default and binds to `127.0.0.1` on
 both NixOS and Darwin. Some Darwin Docker runtimes cannot route host requests to
 container loopback; `agentbox pi-rpc` still checks readiness inside the

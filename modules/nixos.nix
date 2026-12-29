@@ -263,6 +263,7 @@ let
     // lib.optionalAttrs (cfg.settings.piRpcApi.autoDiscoverProfiles.allowedCommands != null) {
       allowedCommands = cfg.settings.piRpcApi.autoDiscoverProfiles.allowedCommands;
     };
+    restoreSessions = cfg.settings.piRpcApi.restoreSessions;
     limits = cfg.settings.piRpcApi.limits;
     retention = cfg.settings.piRpcApi.retention;
   };
@@ -1347,7 +1348,12 @@ in
     systemd.services."${cfg.backend}-agentbox" = {
       # The OCI unit only sees the stable agentbox:latest tag. Importing a new
       # image does not replace a running container on a configuration switch.
-      restartTriggers = [ cfg.image ];
+      restartTriggers = [
+        cfg.image
+      ]
+      ++ lib.optional cfg.settings.piRpcApi.enable (
+        builtins.toJSON cfg.settings.piRpcApi.restoreSessions
+      );
       requires = [ "agentbox-image-load.service" ] ++ lib.optional net.enable "agentbox-network.service";
       bindsTo = lib.optional net.enable "agentbox-network.service";
       # Start after the socket proxy (when enabled) so DOCKER_HOST is reachable.

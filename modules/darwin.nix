@@ -260,6 +260,7 @@ let
     // lib.optionalAttrs (cfg.settings.piRpcApi.autoDiscoverProfiles.allowedCommands != null) {
       allowedCommands = cfg.settings.piRpcApi.autoDiscoverProfiles.allowedCommands;
     };
+    restoreSessions = cfg.settings.piRpcApi.restoreSessions;
     limits = cfg.settings.piRpcApi.limits;
     retention = cfg.settings.piRpcApi.retention;
   };

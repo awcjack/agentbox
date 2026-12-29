@@ -28,7 +28,8 @@ function openIndex(root) {
       revision INTEGER PRIMARY KEY AUTOINCREMENT, scope TEXT NOT NULL, id TEXT NOT NULL,
       summary TEXT, UNIQUE(scope,id));
     CREATE TABLE IF NOT EXISTS generations (scope TEXT PRIMARY KEY, epoch TEXT NOT NULL);
-    CREATE TABLE IF NOT EXISTS activity (id TEXT PRIMARY KEY, opened INTEGER, pinned INTEGER DEFAULT 0);`);
+    CREATE TABLE IF NOT EXISTS activity (id TEXT PRIMARY KEY, opened INTEGER, pinned INTEGER DEFAULT 0);
+    CREATE TABLE IF NOT EXISTS live (id TEXT PRIMARY KEY, profile TEXT NOT NULL, scope TEXT NOT NULL, processId TEXT NOT NULL);`);
   return db;
 }
 
@@ -60,6 +61,22 @@ export function createHistorySync(root, now) {
     try { write(db); db.exec("COMMIT"); }
     catch (error) { db.exec("ROLLBACK"); throw error; }
   }
+  // Checkpoint the bounded live set, not the history catalog or message data.
+  // Never take launch paths, commands or environment from the checkpoint.
+  function liveSessions(profiles) {
+    return database().prepare("SELECT id, profile, scope, processId FROM live ORDER BY rowid LIMIT 1000").all()
+      .filter(row => profiles.has(row.profile) && row.scope === scopeFor(profiles.get(row.profile), row.profile));
+  }
+  function saveLiveSessions(profiles, rows) {
+    transaction(db => {
+      db.exec("DELETE FROM live");
+      const insert = db.prepare("INSERT INTO live(id,profile,scope,processId) VALUES (?,?,?,?)");
+      for (const { id, profile, processId } of rows) {
+        insert.run(id, profile, scopeFor(profiles.get(profile), profile), processId);
+      }
+    });
+  }
+
   function forget(profile, name, id) {
     const scope = scopeFor(profile, name);
     for (const scan of scans.values()) scan.removed.add(id);
@@ -129,7 +146,7 @@ export function createHistorySync(root, now) {
     return { profile: name, cursor: `${epoch}.${latest}`, reset, sessions, deleted };
   }
 
-  return { activity, mark, forget, sync, scan, close: () => connection?.close() };
+  return { activity, mark, forget, sync, scan, liveSessions, saveLiveSessions, close: () => connection?.close() };
 }
 
 export function retentionAction(session, policy, now) {

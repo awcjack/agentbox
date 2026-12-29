@@ -1141,6 +1141,30 @@ consecutive processes fail to remain up for 60 seconds, and keeps only the last
 1 MiB of its log by default. Session stderr and event replay are independently
 bounded by API limits.
 
+### Reopening live sessions
+
+`services.agentbox.settings.piRpcApi.restoreSessions` defaults to `true` in the
+Nix modules. For standalone runtime JSON, opt in with `piRpcApi.restoreSessions: true`.
+This does not change `autoStart`: an on-demand supervisor restores sessions
+when you start it. Set the option to `false` to clear the checkpoint on startup
+and leave history available for manual resume.
+
+The supervisor checkpoints the live set in its private `~/.pi/agentbox-rpc-history/history.sqlite`
+as sessions start and stop, not just at shutdown. Keep this directory and the
+profile session directories persistent. Older supervisors have no checkpoint.
+Only saved conversations with a matching profile and unique native UUID reopen.
+Ended, idle-reaped, archived, verification-evidence and unavailable sessions are
+skipped. The current `maxSessions`, sandbox policy and profile restrictions
+apply, and at least one configured token must still allow `sessions:create`.
+Readiness waits for recovery, including up to ten seconds for a boot-time SSH
+agent socket if needed. Checkpoint failures are logged and do not block manual use.
+
+A reopened process has a **new RPC ID**. `GET /v1/sessions` reports the old ID
+as `restoredFrom` so the web UI can reconnect its tabs. The conversation keeps
+its native UUID. No interrupted prompts, tool calls, approvals or browser state
+are replayed. Previously queued broker messages are staged for the next turn.
+Inspect history and any external side effects before continuing a stopped task.
+
 ### Cold starts and resumes
 
 New sessions and resumes of stopped sessions start a fresh Pi process. The image

@@ -1,7 +1,7 @@
 import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync } from "node:fs";
-import { mkdir, mkdtemp, writeFile, rename, rm, stat } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, writeFile, rename, rm, stat } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { createServer } from "node:http";
@@ -334,7 +334,8 @@ export function normalizeConfig(runtimeConfig, environment = process.env, depend
   // The managed browser extension owns validation of the browser section.
   assertKnownKeys(root, new Set(["version", "defaults", "servers", "piRpcApi", "browser"]), "runtime config");
   const raw = assertObject(root.piRpcApi, "piRpcApi");
-  assertKnownKeys(raw, new Set(["host", "port", "executable", "allowedOrigins", "auth", "allowedCommands", "profiles", "autoDiscoverProfiles", "limits", "sandbox", "retention"]), "piRpcApi");
+  assertKnownKeys(raw, new Set(["host", "port", "executable", "allowedOrigins", "auth", "allowedCommands", "profiles", "autoDiscoverProfiles", "limits", "sandbox", "retention", "restoreSessions"]), "piRpcApi");
+  if (raw.restoreSessions !== undefined && typeof raw.restoreSessions !== "boolean") throw new Error("piRpcApi.restoreSessions must be a boolean");
   const policy = raw.retention === undefined ? {} : assertObject(raw.retention, "piRpcApi.retention");
   assertKnownKeys(policy, new Set(["enable", "archiveAfterDays", "deleteArchivedAfterDays", "cleanupIntervalHours"]), "piRpcApi.retention");
   if (policy.enable !== undefined && typeof policy.enable !== "boolean") throw new Error("piRpcApi.retention.enable must be a boolean");
@@ -706,6 +707,7 @@ export function normalizeConfig(runtimeConfig, environment = process.env, depend
     profiles,
     discoveredProfiles,
     refreshProfiles,
+    restoreSessions: raw.restoreSessions ?? false,
     retention,
     limits,
     allowedOrigins: new Set(allowedOrigins),
@@ -866,12 +868,13 @@ function sandboxStorage(kind, profileName, sessionDir, nativeId) {
 }
 
 class Session extends EventEmitter {
-  constructor({ id, profileName, profile, resume, resumePath, privateHistory, name, folder, config, hiddenMcp, browserIdleTimeoutMs, evidence, postBroker, defaultsStore, spawnProcess, signalProcessGroup, now, uuid, diagnose }) {
+  constructor({ id, profileName, profile, resume, resumePath, restoredFrom, privateHistory, name, folder, config, hiddenMcp, browserIdleTimeoutMs, evidence, postBroker, defaultsStore, spawnProcess, signalProcessGroup, now, uuid, diagnose }) {
     super();
     this.id = id;
     this.profileName = profileName;
     this.profile = profile;
     this.resume = resume ?? null;
+    this.restoredFrom = restoredFrom;
     this.nativeSessionId = resume ?? id;
     this.subagentProgress = new Map();
     this.name = name ?? null;
@@ -956,6 +959,8 @@ class Session extends EventEmitter {
       if (browserIdleTimeoutMs !== null) env.PI_RPC_BROWSER_IDLE_TIMEOUT_MS = String(browserIdleTimeoutMs);
     }
     if (postRpcFd === 5) env.PI_POST_BROKER_FD = "5";
+    // Queue offline peer messages for the next turn instead of waking Pi.
+    if (restoredFrom) env.PI_POST_RESUME = "stage";
     if (defaultsRpcFd === 6) env.PI_DEFAULTS_RPC_FD = "6";
     let launch;
     this.child = spawnWithSessionCaches(sandbox, cacheMounts => {
@@ -1052,6 +1057,7 @@ class Session extends EventEmitter {
       cwd: this.profile.cwd,
       name: this.name?.trim() || this.previewName,
       nativeSessionId: this.nativeSessionId,
+      ...(this.restoredFrom && { restoredFrom: this.restoredFrom }),
       ...(this.folder === undefined ? {} : { folder: this.folder }),
       conversationReplacing: this.conversationReplacing,
       ...(this.evidence ? { verificationEvidence: 1 } : {}),
@@ -1513,6 +1519,7 @@ class Session extends EventEmitter {
     this.stopping = new Promise((resolve) => {
       if (this.exit) return resolve();
       this.status = "stopping";
+      this.emit("stopping");
       this.browserChannel?.close();
       this.defaultsChannel?.close();
       this.defaultsAuthority?.clear();
@@ -1873,6 +1880,155 @@ export function createRuntime(runtimeConfig, dependencies = {}) {
     return sweeping ??= sweepHistory().finally(() => { sweeping = undefined; });
   }
 
+  // A container can be killed without delivering SIGTERM to this process. Save
+  // membership at lifecycle transitions and freeze it before shutdown stops Pi.
+  let restoring = false;
+  function checkpoint() {
+    if (shuttingDown || restoring) return;
+    const rows = [];
+    for (const session of sessions.values()) {
+      if (session.status !== "running" || !session.profile.sessionDir || session.evidence) continue;
+      // Use the supervisor's launch identity, not child-reported get_state data.
+      rows.push({ profile: session.profileName, id: session.resume ?? session.id, processId: session.id });
+    }
+    try { history.saveLiveSessions(config.profiles, rows); }
+    catch { process.stderr.write("pi-rpc: could not checkpoint live sessions\n"); }
+  }
+
+  function publishSession(session) {
+    sessions.set(session.id, session);
+    if (!config.restoreSessions || !session.profile.sessionDir || session.evidence) return;
+    session.once("stopping", checkpoint);
+    session.once("exit", checkpoint);
+    checkpoint();
+  }
+
+  async function startSession(body, { selectedFolder, folder, evidenceOwner, restoredFrom } = {}) {
+    let profile = selectedFolder?.profile ?? config.profiles.get(body.profile);
+    if (body.resume !== undefined && profile.sessionDir === undefined) {
+      throw new HttpError(400, "invalid_resume", "resume requires a profile-owned session directory");
+    }
+    if (body.resume !== undefined && [...sessions.values(), ...preparing].some((session) => session.nativeSessionId.toLowerCase() === body.resume.toLowerCase() && session.exit === null)) {
+      throw new HttpError(409, "resume_in_use", "Pi session is already active");
+    }
+    // Native IDs are exclusive across profiles too, including canonical
+    // directory aliases and copied session files with the same ID.
+    const resumeKey = `resume:${body.resume?.toLowerCase()}`;
+    if (body.resume && (creating.has(resumeKey) || conversationSources.has(resumeKey))) throw new HttpError(409, "resume_in_use", "Pi session is already being resumed or switched");
+    const activeSessions = creating.size + [...sessions.values()].filter((session) => session.exit === null).length;
+    if (activeSessions >= config.limits.maxSessions) throw new HttpError(429, "session_limit", "maximum active session count reached");
+    const id = uuid();
+    let session;
+    // The sandbox publishes even a fresh header before spawning. Reserve
+    // its native ID against resume, archive, move and retention meanwhile.
+    const creationKey = body.resume ? resumeKey : `resume:${id.toLowerCase()}`;
+    creating.add(creationKey);
+    try {
+      const hiddenMcp = await readProjectMcp(body.profile);
+      const saved = body.resume ? await resolveHistorySession(profile, body.resume, { details: true, selection: true }) : undefined;
+      const resumePath = saved?.path;
+      if (body.resume && !resumePath) throw new HttpError(404, "resume_not_found", "an exact, unique Pi session for this profile was not found");
+      if (restoredFrom) {
+        const marker = join(dirname(resumePath), `.archived-${body.resume.toLowerCase()}`);
+        try { await lstat(marker); throw new HttpError(409, "archived", "session is archived"); }
+        catch (error) { if (error.code !== "ENOENT") throw error; }
+      }
+      if (saved && saved.cwd !== profile.cwd) {
+        try { profile = (await selectFolder(config.profiles, saved.cwd, body.profile)).profile; }
+        catch {
+          // Automatic recovery must never rewrite history for a missing project.
+          if (restoredFrom) throw new HttpError(400, "invalid_folder", "saved folder unavailable");
+          // Only a missing project may fall back, never an inaccessible folder
+          // or a symlink escaping the workspace. Pi also validates the header
+          // cwd, so persist the fallback before launching the child.
+          let missing = false;
+          try { await stat(saved.cwd); }
+          catch (error) { missing = error.code === "ENOENT"; }
+          if (!(missing && profile.allowSubdirectories && containsFolder(saved.cwd, profile.cwd))) {
+            throw new HttpError(400, "invalid_folder", "The saved session folder is unavailable or outside its workspace.");
+          }
+          await selectFolder(config.profiles, profile.cwd, body.profile);
+          await rebaseHistorySession(profile, body.resume, saved, config.limits.maxRecordBytes);
+        }
+      }
+      if (body.resume && !restoredFrom) {
+        try { history.mark(body.resume); }
+        catch {
+          if (config.retention.enable) throw new HttpError(503, "history_unavailable", "Cannot safely record session access.");
+        }
+      }
+      if (shuttingDown) throw new HttpError(503, "shutting_down", "runtime is shutting down");
+      if (folder !== undefined) {
+        const owner = config.profiles.get(body.profile);
+        try {
+          if (!owner.sessionDir) throw new Error("persistent session storage is required");
+          await mkdir(owner.sessionDir, { recursive: true, mode: 0o700 });
+          const root = await sessionFolderDirectory(owner);
+          await writeSessionFolder(root, owner, body.profile, id, folder);
+        } catch {
+          throw new HttpError(409, "session_folders_unavailable", "The session folder could not be saved. No session was started.");
+        }
+      }
+      if (shuttingDown) throw new HttpError(503, "shutting_down", "runtime is shutting down");
+      let privateHistory;
+      if (config.sandbox.enable) {
+        await mkdir(profile.sessionDir, { recursive: true, mode: 0o700 });
+        validateHistoryRoot(profile.cwd, profile.sessionDir);
+        if (resumePath) validateHistoryRoot(profile.cwd, dirname(resumePath));
+        privateHistory = await preparePrivateHistory(profile, body.resume ?? id, resumePath, config.limits.maxRecordBytes);
+        if (shuttingDown) throw new HttpError(503, "shutting_down", "runtime is shutting down");
+      }
+      session = new Session({ id, restoredFrom, privateHistory, evidence: evidenceOwner && bindEvidence(id, evidenceOwner), profileName: body.profile, profile, resume: body.resume, resumePath, name: body.name, folder, config, hiddenMcp, browserIdleTimeoutMs, postBroker, defaultsStore, spawnProcess, signalProcessGroup, now, uuid, diagnose });
+      if (saved?.selection) {
+        session.conversationLocked = true;
+        preparing.add(session);
+        session.once("exit", () => preparing.delete(session));
+        // Fast mode uses a slash prompt; unattended recovery sends no prompts.
+        const selection = restoredFrom ? { ...saved.selection, fast: null } : saved.selection;
+        await restoreMetadataSelection(session, selection, body.resume);
+        if (shuttingDown || session.status !== "running") throw new HttpError(503, "resume_interrupted", "session stopped during resume");
+        session.conversationLocked = false;
+        preparing.delete(session);
+      }
+      publishSession(session);
+      return session;
+    } catch (error) {
+      if (session && preparing.has(session)) await session.stop("startup_failed");
+      if (error instanceof HttpError) throw error;
+      throw new HttpError(502, "spawn_failed", `failed to start Pi RPC process: ${error.message}`);
+    } finally {
+      creating.delete(creationKey);
+    }
+  }
+
+  async function restoreLiveSessions() {
+    restoring = true;
+    try {
+      const rows = history.liveSessions(config.profiles);
+      if (!config.restoreSessions || !config.tokens.some(token => token.scopes.has("*") || token.scopes.has("sessions:create"))) return;
+      // The image launches boot.d scripts (including the dedicated SSH agent)
+      // after starting RPC. Wait once, never retry a launch or weaken validation.
+      if (rows.some(row => config.profiles.get(row.profile).sshAgentForwarding)) {
+        for (let attempt = 0; attempt < 100 && !shuttingDown; attempt++) {
+          try { await lstat(config.sandbox.sshAgentSocket); break; }
+          catch (error) { if (error.code !== "ENOENT") break; }
+          await new Promise(resolve => setTimeout(resolve, 100));
+        }
+      }
+      for (const { profile, id, processId } of rows) {
+        if (shuttingDown || sessions.size >= config.limits.maxSessions) break;
+        if (typeof id !== "string" || typeof processId !== "string" || !NATIVE_SESSION_ID_RE.test(id) || !NATIVE_SESSION_ID_RE.test(processId)) continue;
+        try { await startSession({ profile, resume: id }, { restoredFrom: processId }); }
+        catch { process.stderr.write("pi-rpc: skipped an unavailable live session\n"); }
+      }
+    } catch {
+      process.stderr.write("pi-rpc: live session checkpoint unavailable\n");
+    } finally {
+      restoring = false;
+      checkpoint();
+    }
+  }
+
   const server = createServer(async (request, response) => {
     securityHeaders(response);
     try {
@@ -1895,6 +2051,7 @@ export function createRuntime(runtimeConfig, dependencies = {}) {
       if (url.pathname === "/health/live" && request.method === "GET") {
         return json(response, 200, { status: "alive" });
       }
+      if (restoring) throw new HttpError(503, "restoring", "runtime is reopening sessions");
       if (url.pathname === "/health/ready" && request.method === "GET") {
         return json(response, shuttingDown ? 503 : 200, { status: shuttingDown ? "shutting_down" : "ready" });
       }
@@ -2193,94 +2350,10 @@ export function createRuntime(runtimeConfig, dependencies = {}) {
         if (body.resume !== undefined && (typeof body.resume !== "string" || !NATIVE_SESSION_ID_RE.test(body.resume))) {
           throw new HttpError(400, "invalid_resume", "resume must be an exact UUID session ID");
         }
-        let profile = selectedFolder?.profile ?? config.profiles.get(body.profile);
-        if (body.resume !== undefined && profile.sessionDir === undefined) {
-          throw new HttpError(400, "invalid_resume", "resume requires a profile-owned session directory");
-        }
-        if (body.resume !== undefined && [...sessions.values(), ...preparing].some((session) => session.nativeSessionId.toLowerCase() === body.resume.toLowerCase() && session.exit === null)) {
-          throw new HttpError(409, "resume_in_use", "Pi session is already active");
-        }
         if (body.name !== undefined && (typeof body.name !== "string" || body.name.length < 1 || body.name.length > 200 || /[\u0000-\u001f\u007f]/.test(body.name))) {
           throw new HttpError(400, "invalid_name", "name must be 1-200 characters without controls");
         }
-        // Native IDs are exclusive across profiles too, including canonical
-        // directory aliases and copied session files with the same ID.
-        const resumeKey = `resume:${body.resume?.toLowerCase()}`;
-        if (body.resume && (creating.has(resumeKey) || conversationSources.has(resumeKey))) throw new HttpError(409, "resume_in_use", "Pi session is already being resumed or switched");
-        const activeSessions = creating.size + [...sessions.values()].filter((session) => session.exit === null).length;
-        if (activeSessions >= config.limits.maxSessions) throw new HttpError(429, "session_limit", "maximum active session count reached");
-        const id = uuid();
-        let session;
-        // The sandbox publishes even a fresh header before spawning. Reserve
-        // its native ID against resume, archive, move and retention meanwhile.
-        const creationKey = body.resume ? resumeKey : `resume:${id.toLowerCase()}`;
-        creating.add(creationKey);
-        try {
-          const hiddenMcp = await readProjectMcp(body.profile);
-          const saved = body.resume ? await resolveHistorySession(profile, body.resume, { details: true, selection: true }) : undefined;
-          const resumePath = saved?.path;
-          if (saved && saved.cwd !== profile.cwd) {
-            try { profile = (await selectFolder(config.profiles, saved.cwd, body.profile)).profile; }
-            catch {
-              // Only a missing project may fall back, never an inaccessible folder
-              // or a symlink escaping the workspace. Pi also validates the header
-              // cwd, so persist the fallback before launching the child.
-              let missing = false;
-              try { await stat(saved.cwd); }
-              catch (error) { missing = error.code === "ENOENT"; }
-              if (!(missing && profile.allowSubdirectories && containsFolder(saved.cwd, profile.cwd))) {
-                throw new HttpError(400, "invalid_folder", "The saved session folder is unavailable or outside its workspace.");
-              }
-              await selectFolder(config.profiles, profile.cwd, body.profile);
-              await rebaseHistorySession(profile, body.resume, saved, config.limits.maxRecordBytes);
-            }
-          }
-          if (body.resume && !resumePath) throw new HttpError(404, "resume_not_found", "an exact, unique Pi session for this profile was not found");
-          if (body.resume) {
-            try { history.mark(body.resume); }
-            catch {
-              if (config.retention.enable) throw new HttpError(503, "history_unavailable", "Cannot safely record session access.");
-            }
-          }
-          if (shuttingDown) throw new HttpError(503, "shutting_down", "runtime is shutting down");
-          if (folder !== undefined) {
-            const owner = config.profiles.get(body.profile);
-            try {
-              if (!owner.sessionDir) throw new Error("persistent session storage is required");
-              await mkdir(owner.sessionDir, { recursive: true, mode: 0o700 });
-              const root = await sessionFolderDirectory(owner);
-              await writeSessionFolder(root, owner, body.profile, id, folder);
-            } catch {
-              throw new HttpError(409, "session_folders_unavailable", "The session folder could not be saved. No session was started.");
-            }
-          }
-          if (shuttingDown) throw new HttpError(503, "shutting_down", "runtime is shutting down");
-          let privateHistory;
-          if (config.sandbox.enable) {
-            await mkdir(profile.sessionDir, { recursive: true, mode: 0o700 });
-            validateHistoryRoot(profile.cwd, profile.sessionDir);
-            if (resumePath) validateHistoryRoot(profile.cwd, dirname(resumePath));
-            privateHistory = await preparePrivateHistory(profile, body.resume ?? id, resumePath, config.limits.maxRecordBytes);
-            if (shuttingDown) throw new HttpError(503, "shutting_down", "runtime is shutting down");
-          }
-          session = new Session({ id, privateHistory, evidence: evidenceOwner && bindEvidence(id, evidenceOwner), profileName: body.profile, profile, resume: body.resume, resumePath, name: body.name, folder, config, hiddenMcp, browserIdleTimeoutMs, postBroker, defaultsStore, spawnProcess, signalProcessGroup, now, uuid, diagnose });
-          if (saved?.selection) {
-            session.conversationLocked = true;
-            preparing.add(session);
-            session.once("exit", () => preparing.delete(session));
-            await restoreMetadataSelection(session, saved.selection, body.resume);
-            if (shuttingDown || session.status !== "running") throw new HttpError(503, "resume_interrupted", "session stopped during resume");
-            session.conversationLocked = false;
-            preparing.delete(session);
-          }
-          sessions.set(id, session);
-        } catch (error) {
-          if (session && preparing.has(session)) await session.stop("startup_failed");
-          if (error instanceof HttpError) throw error;
-          throw new HttpError(502, "spawn_failed", `failed to start Pi RPC process: ${error.message}`);
-        } finally {
-          creating.delete(creationKey);
-        }
+        const session = await startSession(body, { selectedFolder, folder, evidenceOwner });
         return json(response, 201, { session: session.metadata() });
       }
 
@@ -2598,7 +2671,7 @@ export function createRuntime(runtimeConfig, dependencies = {}) {
           }
           child.conversationLocked = false;
           if (session.id === child.id) session.evidence?.dispose();
-          sessions.set(child.id, child);
+          publishSession(child);
           committed = true;
           child.publish({ type: "supervisor", event: "conversation_changed", action: body.action,
             sessionId: child.id, nativeSessionId: nativeId, previousNativeSessionId: snapshot.nativeSessionId, sourceSessionId: session.id });
@@ -2778,6 +2851,7 @@ export function createRuntime(runtimeConfig, dependencies = {}) {
   server.maxRequestsPerSocket = 1_000;
 
   const cleanupTimer = setInterval(() => {
+    if (restoring) return;
     const cutoff = now() - config.limits.idleTimeoutMs;
     for (const [id, session] of sessions) {
       // Silence is not idleness: a tool (e.g. sleep), retry, compaction, or
@@ -2806,6 +2880,8 @@ export function createRuntime(runtimeConfig, dependencies = {}) {
         resolve();
       });
     });
+    // Bind first so a second supervisor cannot spawn duplicates on a busy port.
+    if (runtimeConfig.piRpcApi.restoreSessions !== undefined) await restoreLiveSessions();
     return server.address();
   }
 

@@ -27,6 +27,7 @@ let
           enable = true;
           auth.tokens = [ { tokenEnv = "TEST_TOKEN"; } ];
           sandbox = overrides.sandbox or { };
+          restoreSessions = lib.mkIf (overrides ? restoreSessions) overrides.restoreSessions;
           autoDiscoverProfiles.sshAgentForwarding = overrides.discoveryForwarding or false;
           profiles.project = {
             sshAgentForwarding = overrides.forwarding or false;
@@ -85,7 +86,10 @@ let
     platform:
     let
       defaults = evaluate platform { };
-      off = evaluate platform { sandbox.enable = false; };
+      off = evaluate platform {
+        sandbox.enable = false;
+        restoreSessions = false;
+      };
       custom = evaluate platform {
         forwarding = true;
         discoveryForwarding = true;
@@ -109,6 +113,8 @@ let
       };
     assert defaults.profiles.project.sshAgentForwarding == false;
     assert defaults.autoDiscoverProfiles.sshAgentForwarding == false;
+    assert defaults.restoreSessions;
+    assert !off.restoreSessions;
     assert off.sandbox.enable == false;
     assert custom.sandbox.nixBuilds == true;
     assert custom.profiles.project.sshAgentForwarding == true;

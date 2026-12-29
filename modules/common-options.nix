@@ -1687,6 +1687,15 @@ in
             `agentbox service stop pi-rpc` to manage it. Has no effect when enable is false.
           '';
         };
+        restoreSessions = lib.mkOption {
+          type = lib.types.bool;
+          default = true;
+          description = ''
+            Reopen previously live, saved conversations when the Pi RPC supervisor
+            starts. Starts fresh idle Pi processes, never resends prompts or tools.
+            Does not start the supervisor if autoStart is disabled.
+          '';
+        };
         sandbox = {
           enable = lib.mkOption {
             type = lib.types.bool;
