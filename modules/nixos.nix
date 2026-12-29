@@ -678,7 +678,7 @@ in
 
     # OCI container definition
     virtualisation.oci-containers.containers.agentbox = {
-      # Use Nix-built image (loaded via activation script)
+      # Use the Nix-built image imported by agentbox-image-load.service.
       image = "agentbox:latest";
       autoStart = cfg.autoStart;
 
@@ -819,8 +819,8 @@ in
               mv -f "$marker.tmp" "$marker"
             fi
           else
-            echo "Warning: Agentbox image not found at ${imagePath}"
-            echo "Build it with: nix build .#agentboxImage"
+            echo "Agentbox image not found at ${imagePath}" >&2
+            exit 1
           fi
         '';
       };
@@ -1345,7 +1345,10 @@ in
 
     # Ensure the container service depends on configuration being ready
     systemd.services."${cfg.backend}-agentbox" = {
-      requires = lib.optional net.enable "agentbox-network.service";
+      # The OCI unit only sees the stable agentbox:latest tag. Importing a new
+      # image does not replace a running container on a configuration switch.
+      restartTriggers = [ cfg.image ];
+      requires = [ "agentbox-image-load.service" ] ++ lib.optional net.enable "agentbox-network.service";
       bindsTo = lib.optional net.enable "agentbox-network.service";
       # Start after the socket proxy (when enabled) so DOCKER_HOST is reachable.
       after = [
@@ -1356,7 +1359,6 @@ in
       ++ lib.optional net.enable "agentbox-network.service";
       wants = [
         "network-online.target"
-        "agentbox-image-load.service"
       ]
       ++ lib.optional cfg.settings.dockerProxy.enable "${cfg.backend}-agentbox-docker-proxy.service";
       # Restart policy

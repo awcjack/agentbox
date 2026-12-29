@@ -961,6 +961,10 @@ use the RPC API rather than `agentbox pi`. With RPC filesystem isolation enabled
 Pi can save outputs in a private `/mnt/data` directory. Click a `sandbox:` file
 link in the chat to [preview or download it](rpc-runtime/README.md#workspace-file-downloads).
 
+On NixOS, switching to a different `services.agentbox.image` store path
+recreates the running container after the image loads. Updating a flake pin
+without changing the image does not by itself restart the container.
+
 RPC is disabled by default and binds to `127.0.0.1` on
 both NixOS and Darwin. Some Darwin Docker runtimes cannot route host requests to
 container loopback; `agentbox pi-rpc` still checks readiness inside the

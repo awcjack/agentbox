@@ -70,6 +70,22 @@ let
   failed = config: builtins.filter (a: !a.assertion) config.assertions;
   contains = lib.hasInfix;
   checks = {
+    linuxImageRestart =
+      builtins.all
+        (
+          backend:
+          let
+            config = linuxWithBackend backend { };
+            service = config.systemd.services."${backend}-agentbox";
+          in
+          builtins.elem config.services.agentbox.image service.restartTriggers
+          && builtins.elem "agentbox-image-load.service" service.requires
+          && builtins.elem "agentbox-image-load.service" service.after
+        )
+        [
+          "docker"
+          "podman"
+        ];
     linuxDefault = builtins.elem "--network=host" openLinux.virtualisation.oci-containers.containers.agentbox.extraOptions;
     linuxRestricted = builtins.elem "--network=container:agentbox-network" linuxOptions;
     linuxDropsRaw = builtins.elem "--cap-drop=NET_RAW" linuxOptions;
