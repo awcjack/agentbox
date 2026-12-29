@@ -42,6 +42,7 @@ async function fixture(t, allowedCommands = ["get_state", "get_entries"]) {
           f.beforeReply?.(cmd);
           child.output({ type: "response", id: cmd.id, command: cmd.type, success: true,
             data: cmd.type === "get_state" ? { sessionId: f.nativeId, isStreaming: true }
+              : cmd.type === "get_session_stats" ? { sessionId: f.nativeId, tokens: { input: 2, output: 1, cacheRead: 0, cacheWrite: 0, total: 3 }, cost: 0.125 }
               : { entries: f.entries, leafId: f.entries.at(-1)?.id ?? null } });
         }
       });
@@ -125,6 +126,44 @@ test("task authorization is structured and branch-bound, before filesystem acces
   f.runtime.config.profiles.get("default").sessionDir = "/nonexistent/private/location";
   f.entries = [];
   assert.equal((await f.request(f.route)).body.error.code, "subagent_not_found");
+});
+
+test("usage counts child transcripts once across resumes, reconciles models, and protects parent reads", async t => {
+  const f = await fixture(t, ["get_state", "get_entries", "get_session_stats"]);
+  const route = `/v1/sessions/${f.id}/usage`;
+  assert.equal((await f.request(route, { token: "writer" })).status, 403);
+  assert.equal((await f.request(route, { headers: { "X-Pi-Session-Id": randomUUID() } })).status, 409);
+  const restricted = await fixture(t);
+  assert.equal((await restricted.request(`/v1/sessions/${restricted.id}/usage`)).status, 403);
+  const usage = { input: 10, output: 2, cacheRead: 7, cacheWrite: 1, cost: { total: 0.25 } };
+  const m = { role: "assistant", provider: "fixture", model: "main", usage };
+  f.entries = [result(), message("m", "result", m), { ...result(), id: "again", parentId: "m" }];
+  const records = [JSON.parse(f.transcript().split("\n")[0]), message("c", null, { ...m, responseModel: "child" }),
+    { id: "s", parentId: "c", type: "compaction", usage }, { id: "b", parentId: "s", type: "branch_summary", usage },
+    { id: "u", parentId: "b", type: "usage", provider: "fixture", model: "child", usage },
+    message("tool", "u", { role: "toolResult", toolName: "browser", usage })];
+  await writeFile(f.file, records.map(JSON.stringify).join("\n") + "\n");
+  const { status, body } = await f.request(route);
+  assert.equal(status, 200);
+  assert.equal(body.nativeSessionId, f.id);
+  assert.equal(body.main.totalTokens, 20);
+  assert.equal(body.children.length, 1);
+  assert.equal(body.children[0].totalTokens, 100);
+  assert.deepEqual(body.total, { input: 60, output: 12, cacheRead: 42, cacheWrite: 6, totalTokens: 120, cost: 1.5 });
+  assert.equal(body.models.find(row => row.model === "fixture/child").totalTokens, 40);
+  assert.equal(body.incomplete, false);
+  await rm(f.file);
+  const partial = (await f.request(route)).body;
+  assert.equal(partial.incomplete, true);
+  assert.equal(partial.children[0].unavailable, true);
+  assert.deepEqual(partial.total, partial.main);
+  f.entries.push(message("unrelated", null, { role: "user", content: taskId }));
+  assert.deepEqual((await f.request(route)).body.children, []);
+  f.entries = [message("oversize", null, { role: "user", content: "x".repeat(3 * 1024 * 1024) })];
+  const fallback = await f.request(route);
+  assert.equal(fallback.body.incomplete, true);
+  assert.equal(fallback.body.total.totalTokens, 3);
+  assert.equal(fallback.body.total.cost, 0.125);
 });
 
 test("running progress requires the matching authoritative task call and native parent", async (t) => {

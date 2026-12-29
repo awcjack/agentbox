@@ -1147,7 +1147,7 @@ export function createPiPolicyExtension(dependencies: PiPolicyDependencies = {})
         let crossMainSend = false
         let messageAddresses: string[] | undefined
         if (decision === "defaultAsk") {
-          if (event.toolName === "list_sessions") return
+          if (event.toolName === "list_sessions" || event.toolName === "get_usage") return
           if (event.toolName === "send_message") {
             const scope = await sessionMessageScope(pi, input.to, ctx.signal)
             if (ctx.signal.aborted) return cancelled

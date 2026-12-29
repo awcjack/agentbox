@@ -3,6 +3,7 @@ import { spawn as nodeSpawn } from "node:child_process"
 import { existsSync, promises as fs } from "node:fs"
 import { randomUUID } from "node:crypto"
 import { dirname, isAbsolute, join } from "node:path"
+import { sessionUsage, workflowTasks } from "./usage.mjs"
 import { APPROVAL_ENV, APPROVAL_VERSION, createApprovalBroker } from "./pi-approval.ts"
 import type { ApprovalContext } from "./pi-approval.ts"
 import type { Readable, Writable } from "node:stream"
@@ -479,6 +480,23 @@ export function createPiWorkflowExtension(dependencies: PiWorkflowDependencies =
           optionIndex: index,
           custom: false,
         })
+      },
+    })
+
+    pi.registerTool({
+      name: "get_usage",
+      label: "Session usage",
+      description: "Read cumulative token counts and estimated USD cost for this session and its subagents, including per-model totals. Estimates are not provider bills or subscription quota.",
+      parameters: { type: "object", properties: {}, additionalProperties: false } as any,
+      async execute(_id, _params, _signal, _update, ctx) {
+        const started = generation
+        const usage = await sessionUsage({
+          entries: ctx.sessionManager.getEntries(),
+          tasks: workflowTasks(ctx.sessionManager.getBranch()),
+          profile: { cwd: ctx.cwd, sessionDir: taskDirectory(ctx.sessionManager.getSessionFile()) },
+        })
+        if (started !== generation) return textResult("Session changed; retry usage.", {}, true)
+        return textResult(`Recorded tokens and estimated USD (not billing): ${JSON.stringify(usage)}`, usage)
       },
     })
 

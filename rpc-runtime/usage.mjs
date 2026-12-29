@@ -84,3 +84,53 @@ export async function visitTaskHistories({ sessionDir, cwd }, tasks, maxBytes, v
     } finally { await current.close(); }
   } finally { await directory.close(); }
 }
+
+function empty() {
+  return { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: 0 };
+}
+
+// Match Pi getSessionStats: all persisted entries, not just messages currently
+// in the model's context. A resumed task has one cumulative transcript.
+export async function sessionUsage({ entries, tasks, profile, maxBytes = 16 * 1024 * 1024 }) {
+  const models = new Map(), total = empty(), main = empty();
+  let incomplete = false;
+  function count(records, target) {
+    for (const entry of records) {
+      const source = entry?.type === "message" ? entry.message : entry;
+      const assistant = entry?.type === "message" && source?.role === "assistant";
+      if (!(assistant || (entry?.type === "message" && source?.role === "toolResult")
+        || ["usage", "compaction", "branch_summary"].includes(entry?.type))) continue;
+      const u = source.usage;
+      if (!u) {
+        if (assistant || entry.type === "usage") incomplete = true;
+        continue;
+      }
+      const model = typeof source.provider === "string" && typeof (source.responseModel ?? source.model) === "string"
+        ? `${source.provider}/${source.responseModel ?? source.model}`.slice(0, 256) : "Tools / summaries";
+      if (!models.has(model)) models.set(model, { model, ...empty() });
+      const row = empty();
+      for (const field of ["input", "output", "cacheRead", "cacheWrite"]) {
+        const n = u[field];
+        if (Number.isSafeInteger(n) && n >= 0) {
+          row[field] = n;
+          row.totalTokens += n;
+        } else if (n !== undefined || field === "input" || field === "output") incomplete = true;
+      }
+      if (Number.isFinite(u.cost?.total) && u.cost.total >= 0) row.cost = u.cost.total;
+      else incomplete = true;
+      for (const dest of [target, total, models.get(model)]) for (const key of Object.keys(row)) dest[key] += row[key];
+    }
+  }
+  count(entries, main);
+  const children = new Map(Array.from(tasks, ([id, item]) => [id, { ...item, ...empty(), unavailable: true }]));
+  try {
+    await visitTaskHistories(profile, tasks, maxBytes, (id, { entries, partial }) => {
+      const child = children.get(id);
+      delete child.unavailable;
+      if (partial) incomplete = true;
+      count(entries, child);
+    });
+  } catch { incomplete = true; }
+  const rows = [...children.values()];
+  return { main, children: rows, models: [...models.values()], total, incomplete: incomplete || rows.some(row => row.unavailable) };
+}

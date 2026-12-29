@@ -24,7 +24,7 @@ import { discoverOrphanSessionDirs, discoverWorkspaceProfiles, PROFILE_NAME_RE }
 import { messageTitle } from "./web/session-title.mjs";
 import { createProjectMcpStore, managedMcpServerNames, MAX_PROJECT_MCP_BYTES, PROJECT_MCP_ENV, validateHiddenMcp } from "./project-mcp.mjs";
 
-import { TASK_ID_RE, workflowTasks, visitTaskHistories } from "./usage.mjs";
+import { TASK_ID_RE, workflowTasks, visitTaskHistories, sessionUsage } from "./usage.mjs";
 const MAX_ENTRIES = 10_000;
 
 function taskIds(details) {
@@ -2284,7 +2284,7 @@ export function createRuntime(runtimeConfig, dependencies = {}) {
         return json(response, 201, { session: session.metadata() });
       }
 
-      const match = /^\/v1\/sessions\/([^/]+)(?:\/(rpc|events|ui|conversation|export|auto|uploads|downloads|artifacts\/[a-f0-9-]{36}|browser(?:\/frame|\/control)?|subagents\/[^/]+))?$/.exec(url.pathname);
+      const match = /^\/v1\/sessions\/([^/]+)(?:\/(rpc|events|ui|conversation|export|usage|auto|uploads|downloads|artifacts\/[a-f0-9-]{36}|browser(?:\/frame|\/control)?|subagents\/[^/]+))?$/.exec(url.pathname);
       if (!match || !SESSION_ID_RE.test(match[1])) throw new HttpError(404, "not_found", "route not found");
       const session = sessions.get(match[1]);
       const action = match[2];
@@ -2309,19 +2309,21 @@ export function createRuntime(runtimeConfig, dependencies = {}) {
       if (session.evidence && request.method !== "GET" && authenticate(request, config, "browser:evidence") !== session.evidence.owner) {
         throw new HttpError(403, "insufficient_scope", "Verification session belongs to another principal");
       }
-      if (action?.startsWith("subagents/")) {
+      if (action === "usage" || action?.startsWith("subagents/")) {
         authenticate(request, config, "sessions:read");
-        if (request.method !== "GET") throw new HttpError(405, "method_not_allowed", "subagent transcripts are read-only");
+        if (request.method !== "GET") throw new HttpError(405, "method_not_allowed", "usage and subagent transcripts are read-only");
         const taskId = action.slice("subagents/".length);
-        if (!TASK_ID_RE.test(taskId)) throw new HttpError(400, "invalid_task_id", "a workflow task UUID is required");
-        for (const command of ["get_state", "get_entries"]) {
-          if (!session.profile.allowedCommands.has(command)) throw new HttpError(403, "command_forbidden", `subagent reads require allowed command ${command}`);
+        if (action !== "usage" && !TASK_ID_RE.test(taskId)) throw new HttpError(400, "invalid_task_id", "a workflow task UUID is required");
+        const commands = ["get_state", "get_entries"];
+        if (action === "usage") commands.push("get_session_stats");
+        for (const command of commands) {
+          if (!session.profile.allowedCommands.has(command)) throw new HttpError(403, "command_forbidden", `this read requires allowed command ${command}`);
         }
         const child = session.child, nativeSessionId = session.nativeSessionId;
         const validate = () => {
-          if (!request.headers["x-pi-session-id"]) throw new HttpError(400, "invalid_session_precondition", "X-Pi-Session-Id is required for subagent reads");
+          if (!request.headers["x-pi-session-id"]) throw new HttpError(400, "invalid_session_precondition", "X-Pi-Session-Id is required for this read");
           checkNativePrecondition(request, session, sessions.get(session.id));
-          if (session.child !== child || session.nativeSessionId !== nativeSessionId) throw new HttpError(409, "conversation_stale", "parent changed during subagent read");
+          if (session.child !== child || session.nativeSessionId !== nativeSessionId) throw new HttpError(409, "conversation_stale", "parent changed during read");
           if (session.status !== "running") throw new HttpError(409, "session_not_running", "parent session is not running");
           if (session.conversationLocked) throw new HttpError(409, "conversation_locked", "conversation operation is in progress");
         };
@@ -2329,14 +2331,36 @@ export function createRuntime(runtimeConfig, dependencies = {}) {
         const state = await session.sendCommand({ type: "get_state" }, true);
         validate();
         if (!state.success || state.data?.sessionId !== nativeSessionId) throw new HttpError(409, "conversation_stale", "parent identity could not be confirmed");
-        const entries = await session.sendCommand({ type: "get_entries" }, true);
+        let entries;
+        try { entries = await session.sendCommand({ type: "get_entries" }, true); }
+        catch (error) {
+          if (action !== "usage" || error.code !== "snapshot_too_large") throw error;
+        }
         validate();
+        // Large histories may exceed the transport limit. Pi can still count
+        // its own entries locally; do not claim that this includes any children.
+        if (action === "usage" && (!entries || entries.data?.entries?.length > MAX_ENTRIES)) {
+          const stats = await session.sendCommand({ type: "get_session_stats" }, true);
+          validate();
+          if (!stats.success || stats.data?.sessionId !== nativeSessionId || !stats.data.tokens) {
+            throw new HttpError(502, "invalid_snapshot", "Pi did not return valid session statistics");
+          }
+          const { input, output, cacheRead, cacheWrite, total } = stats.data.tokens;
+          const main = { input, output, cacheRead, cacheWrite, totalTokens: total, cost: stats.data.cost };
+          if (!Object.values(main).every(n => Number.isFinite(n) && n >= 0)) throw new HttpError(502, "invalid_snapshot", "Invalid usage totals");
+          return json(response, 200, { nativeSessionId, main, total: main, children: [], models: [], incomplete: true });
+        }
         const taskProfile = session.taskProfile ?? session.profile;
         let tasks;
         try {
           if (!entries.success) throw new Error();
           tasks = parentTasks(entries.data, session.subagentProgress, nativeSessionId);
         } catch { throw new HttpError(502, "invalid_snapshot", "Pi did not return a valid parent tree"); }
+        if (action === "usage") {
+          const usage = await sessionUsage({ entries: entries.data.entries, tasks, profile: taskProfile, maxBytes: config.limits.maxRecordBytes });
+          validate();
+          return json(response, 200, { nativeSessionId, ...usage });
+        }
         if (!tasks.has(taskId)) throw new HttpError(404, "subagent_not_found", "task is not a child of this parent branch");
         // Authorization must precede all filesystem access, including directory scans.
         let transcript;

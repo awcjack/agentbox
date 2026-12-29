@@ -613,6 +613,26 @@ eligible tasks from the retained prefix, not writable links to the source.
 Missing, oversized or invalid historical tasks may be unavailable. Unsandboxed
 Pi retains the flat layout. The viewer does not start writable child sessions.
 
+### Session usage
+
+`GET /v1/sessions/:id/usage` requires `sessions:read`, `X-Pi-Session-Id` set to
+the running parent's native UUID, and allowed `get_state`, `get_entries` and
+`get_session_stats` commands. It returns `nativeSessionId`, `main`, `children`
+(by task ID), `models`, `total` and `incomplete`. Each row counts `input`,
+`output`, `cacheRead`, `cacheWrite`, their sum `totalTokens`, and estimated USD
+`cost`. No prompts or conversation paths are returned. The read-only Pi tool
+`get_usage` takes no parameters and uses the same accounting for recorded tasks.
+
+Like Pi statistics, totals include all entries in a counted transcript, including
+compacted messages, tool usage and recorded summaries. Only tasks referenced by
+the current branch are included, once per ID even when resumed. RPC can also
+include matching live task progress. A fork includes its copied history, so do
+not add fork totals together for billing. Refresh to see newly persisted usage.
+Missing or truncated records can leave the total incomplete; child reads use the
+per-history record size limit and a 128 MiB combined scan budget. Oversized parent
+snapshots fall back to main-only Pi stats. These figures do not measure remaining
+context or subscription quota; consult provider billing for actual charges.
+
 ### Managed browser preview and control
 
 With a browser-enabled image/configuration, the **Browser** pane previews the
@@ -717,6 +737,7 @@ security boundaries and remaining live acceptance requirements.
 | `POST /v1/sessions` | `sessions:create` | Create or resume a supervised child |
 | `GET /v1/sessions` | `sessions:read` | List in-memory sessions |
 | `GET /v1/sessions/:id` | `sessions:read` | Session state and bounded stderr tail |
+| `GET /v1/sessions/:id/usage` | `sessions:read` | [Token and cost estimates](#session-usage) including authorized workflow children |
 | `GET /v1/sessions/:id/export` | `sessions:read` | Complete conversation tree as versioned JSON; requires an idle running child and allowed `get_state`/`get_entries` commands |
 | `DELETE /v1/sessions/:id` | `sessions:delete` | Terminate the child and persistently archive its history |
 | `POST /v1/sessions/:id/rpc` | `sessions:read` for the read commands listed below; otherwise `sessions:write` | Forward an allowed RPC command and await its response |

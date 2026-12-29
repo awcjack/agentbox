@@ -267,6 +267,7 @@ in
         cp ${./tests/pi-approval.ts} $out/tests/pi-approval.ts
         cp ${./tests/fixtures/pi-approval-child.ts} $out/tests/fixtures/pi-approval-child.ts
         cp ${./extensions/pi-workflow.ts} $out/extensions/pi-workflow.ts
+        cp ${./rpc-runtime/usage.mjs} $out/extensions/usage.mjs
         cp ${./extensions/execution-target.ts} $out/extensions/execution-target.ts
         cp ${./extensions/path-policy.ts} $out/extensions/path-policy.ts
         cp ${./extensions/pi-policy.ts} $out/extensions/pi-policy.ts

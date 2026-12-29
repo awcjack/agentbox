@@ -53,7 +53,14 @@ function context(entries: any[] = [], overrides: any = {}) {
 }
 
 const workflow = harness()
-assert.deepEqual([...workflow.tools.keys()], ["todo", "question", "task"])
+assert.deepEqual([...workflow.tools.keys()], ["todo", "question", "get_usage", "task"])
+const measured = await workflow.tools.get("get_usage").execute("usage", {}, undefined, undefined, {
+  sessionManager: { getSessionFile: () => undefined, getBranch: () => [], getEntries: () => [
+    { type: "usage", provider: "fixture", model: "model", usage: { input: 10, output: 2, cacheRead: 5, cost: { total: 0.25 } } },
+  ] },
+})
+assert.equal(measured.details.total.totalTokens, 17)
+assert.equal(measured.details.total.cost, 0.25)
 await workflow.handler("session_start")({}, context())
 
 const todo = workflow.tools.get("todo")
@@ -1227,7 +1234,7 @@ assert.deepEqual(freshResumeTarget.details.results[0].executionTarget, targetRep
 const originalChild = process.env.PI_WORKFLOW_CHILD
 process.env.PI_WORKFLOW_CHILD = "1"
 const child = harness()
-assert.deepEqual([...child.tools.keys()], ["todo", "question"])
+assert.deepEqual([...child.tools.keys()], ["todo", "question", "get_usage"])
 const blocked = await child.handler("tool_call")({ toolName: "task" }, context())
 assert.equal(blocked.block, true)
 if (originalChild === undefined) delete process.env.PI_WORKFLOW_CHILD

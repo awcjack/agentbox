@@ -711,6 +711,7 @@ let
     cp ${./extensions/path-policy.ts} $out/path-policy.ts
     cp ${./extensions/lsp-client.ts} $out/lsp-client.ts
     cp ${./extensions/pi-workflow.ts} $out/pi-workflow.ts
+    cp ${./rpc-runtime/usage.mjs} $out/usage.mjs
     cp ${./extensions/pi-policy.ts} $out/pi-policy.ts
     cp ${./rpc-runtime/defaults-store.mjs} $out/defaults-store.mjs
     cp ${./rpc-runtime/defaults-channel.mjs} $out/defaults-channel.mjs
