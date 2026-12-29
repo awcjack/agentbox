@@ -268,6 +268,7 @@ function updateControls() {
   const streaming = Boolean(ctx?.state.isStreaming);
   const draft = ctx?.record.draft;
   const answering = Boolean(ctx?.meta?.pendingUi?.some((request) => dialogMethods.has(request.method)));
+  main.classList.toggle("no-session", !ctx);
   $("composer").hidden = answering;
   document.querySelector(".activity").hidden = answering;
   document.querySelector(".composer-foot").hidden = answering;
@@ -760,7 +761,8 @@ function renderSessions() {
     let rendered = 0;
     for (const profileName of names) {
       const profileEntries = byProfile.get(profileName) || [];
-      const pins = pinnedFoldersForProfile(pinnedFolders, profileName);
+      // Browser-pinned empty groups belong to Projects, not to saved archives.
+      const pins = sectionKey === "archive" ? new Set() : pinnedFoldersForProfile(pinnedFolders, profileName);
       if (!includeEmptyProjects && !profileEntries.length && !pins.size) continue;
       rendered += 1;
       const projectOpenKey = `${sectionKey}:project:${profileName}`;
@@ -2374,7 +2376,7 @@ function activate(meta, { reconnect = false } = {}) {
   runSession(ctx);
 }
 
-async function createSession(body) {
+async function createSession(body, starter = "") {
   if (createBusy || createDenied || !token) return;
   createBusy = true; const ownEpoch = epoch, ownSelection = selection;
   $("create-session").disabled = true; $("new-error").hidden = true; updateControls(); renderSessions();
@@ -2392,8 +2394,11 @@ async function createSession(body) {
       }
     }
     sessions = [...sessions.filter((item) => item.id !== session.id), session]; $("new-dialog").close();
-    if (ownSelection === selection) activate(session);
-    else renderSessions();
+    if (ownSelection === selection) {
+      if (starter) record(session.id).draft.text = starter;
+      activate(session);
+      if (starter) $("prompt").focus();
+    } else renderSessions();
     // The new row is already available. Avoid scanning native history while
     // Pi is loading the same directory during its cold start.
   } catch (error) {
@@ -2495,11 +2500,13 @@ function syncNewProjectLabel() {
   const folderLabel = $("folder-project-label");
   if (folderLabel) folderLabel.textContent = text;
 }
-function openNew({ folder, profile } = {}) {
+let newSessionStarter = "";
+function openNew({ folder, profile, starter = "" } = {}) {
   if (!token || !profiles.length || createDenied || createBusy) return;
   drawer(false);
   newTargetProfile = profile || $("profile-filter").value || current?.meta.profile || (profiles.includes("default") ? "default" : profiles[0]);
-  const existing = current ? sessionFolders.get(sessionFolderKey(current.meta)) || "" : "";
+  newSessionStarter = starter;
+  const existing = current?.meta.profile === newTargetProfile ? sessionFolders.get(sessionFolderKey(current.meta)) || "" : "";
   const selected = folder ?? (readOnly ? "" : existing);
   $("new-folder-create").value = "";
   renderNewFolderOptions(selected);
@@ -3186,7 +3193,7 @@ $("new-form").addEventListener("submit", (event) => {
       pinnedFolders = [...pinnedFolders, { profile: newTargetProfile, folder }];
       savePinnedFolders(preferenceStorage, pinnedFolders);
     }
-    createSession({ profile: newTargetProfile, ...(folder ? { folder } : {}), ...(name ? { name } : {}) });
+    createSession({ profile: newTargetProfile, ...(folder ? { folder } : {}), ...(name ? { name } : {}) }, newSessionStarter);
   } catch (error) { $("new-error").textContent = error.message; $("new-error").hidden = false; }
 });
 $("new-folder-button").addEventListener("click", () => openFolderDialog());
@@ -3194,8 +3201,15 @@ $("cancel-folder").addEventListener("click", () => $("folder-dialog").close());
 $("folder-form").addEventListener("submit", (event) => {
   event.preventDefault();
   try {
-    createPinnedFolder($("folder-name").value);
+    const folder = createPinnedFolder($("folder-name").value);
     $("folder-dialog").close();
+    if (phoneLayout.matches) {
+      drawer(true);
+      const key = folderOpenKey("main", folder, newTargetProfile);
+      const heading = $("sessions").querySelector(`summary[data-folder-key="${CSS.escape(key)}"]`);
+      heading?.focus();
+      heading?.scrollIntoView({ block: "nearest" });
+    }
   } catch (error) { $("folder-error").textContent = error.message; $("folder-error").hidden = false; }
 });
 $("refresh-sessions").addEventListener("click", () => {
@@ -3247,7 +3261,7 @@ conversation.addEventListener("scroll", () => {
 }, { passive: true });
 $("jump-latest").addEventListener("click", () => { setComposerCompact(false); followBottom = true; conversation.scrollTop = conversation.scrollHeight; $("jump-latest").hidden = true; });
 for (const button of document.querySelectorAll(".starter")) button.addEventListener("click", () => {
-  if (!current) { openNew(); return; }
+  if (!current) { openNew({ starter: button.dataset.prompt }); return; }
   current.record.promptRecall?.history.resetNavigation();
   current.record.draft.text = button.dataset.prompt; current.record.draft.version++; restoreDraft(); $("prompt").focus();
 });
@@ -3269,7 +3283,10 @@ document.addEventListener("keydown", (event) => {
     if (event.shiftKey && event.target === first) { event.preventDefault(); last?.focus(); }
     else if (!event.shiftKey && event.target === last) { event.preventDefault(); first?.focus(); }
   }
-  if (event.key.toLowerCase() === "n" && !event.ctrlKey && !event.altKey && !event.metaKey && !event.target.closest("input, textarea, select, [contenteditable], dialog")) openNew();
+  if (event.key.toLowerCase() === "n" && !event.ctrlKey && !event.altKey && !event.metaKey && !event.target.closest("input, textarea, select, [contenteditable], dialog")) {
+    event.preventDefault(); // Don't insert the shortcut into the newly focused name field.
+    openNew();
+  }
 });
 let lastRecovery = 0;
 function recoverConnection() {

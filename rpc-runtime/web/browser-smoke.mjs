@@ -386,16 +386,31 @@ async function responsiveSmoke() {
     await page.goto(origin); await login(page); await noOverflow(page);
     assert.equal(await sidebar.evaluate((node) => node.inert), true, "closed drawer is not keyboard-accessible");
     await screenshot("welcome");
+    assert.equal(await el("composer").isVisible(), false, "no inactive phone composer");
     await el("open-drawer").tap();
     assert.equal(await focused(el("close-drawer")), true);
     assert.equal(await mainInert(), true);
     await screenshot("drawer");
-    await el("new-session").tap();
+    assert.equal(await page.getByRole("button", { name: "Close sessions" }).count(), 1);
+    await el("new-folder-button").tap();
+    await page.setViewportSize({ width: 640, height: 320 });
+    for (const id of ["folder-name", "create-folder"]) {
+      const box = await el(id).boundingBox();
+      assert.ok(box.y >= 0 && box.y + box.height <= 320, `${id} fits after rotation`);
+    }
+    await el("folder-name").fill("Responsive/Phone"); await el("create-folder").tap();
+    assert.equal(await sidebar.isVisible(), true);
+    assert.equal(await focused(page.locator('summary[data-folder-key="main:default:/Responsive/Phone"]')), true);
+    await el("close-drawer").tap();
+    const starter = page.locator(".starter").first();
+    await starter.tap();
     await page.setViewportSize({ width: 320, height: 640 });
     await el("new-name").fill("Responsive layout check"); await el("create-session").tap();
     await until(() => el("session-status").textContent().then((text) => text === "READY"), "session ready");
     assert.equal(await el("conversation").evaluate((node) => node.scrollTop), 0, "new phone session starts at the welcome heading");
     const session = [...sessions.values()][0];
+    assert.equal(await prompt.inputValue(), await starter.getAttribute("data-prompt"), "starter becomes an editable draft");
+    assert.equal(session.messages.length, 0, "a starter never sends automatically");
     await prompt.fill("Show a wide table and a workspace link"); await el("send").tap();
     await page.getByText("Show a wide table and a workspace link", { exact: true }).waitFor();
     const wide = "abcdefghij".repeat(32);
@@ -897,6 +912,10 @@ try {
         continue;
       }
       if (label === "desktop") {
+        await page.keyboard.press("n");
+        assert.equal(await page.locator("#new-dialog").isVisible(), true);
+        assert.equal(await page.locator("#new-name").inputValue(), "", "shortcut must not type a session name");
+        await page.keyboard.press("Escape");
         const handle = page.locator("#sidebar-resizer"), box = await handle.boundingBox();
         const before = await page.locator("#sidebar").evaluate((node) => node.getBoundingClientRect().width);
         const contentBefore = await page.locator(".compose-area").evaluate((node) => node.getBoundingClientRect().width);

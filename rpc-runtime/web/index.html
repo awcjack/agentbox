@@ -13,7 +13,7 @@
 </head>
 <body>
   <div class="workspace" id="workspace">
-    <button class="drawer-shade" id="drawer-shade" aria-label="Close sessions" tabindex="-1" hidden></button>
+    <div class="drawer-shade" id="drawer-shade" aria-hidden="true" hidden></div>
     <aside class="sidebar" id="sidebar" aria-label="Session navigation">
       <div class="brand"><span class="brand-mark" aria-hidden="true">pi</span><span>Pi agent<span class="brand-sub">AGENTBOX</span></span><button id="close-drawer" class="icon-button mobile-only" aria-label="Close sessions">&times;</button></div>
       <button id="new-session" class="new-session" aria-label="New session" title="New session" disabled><span aria-hidden="true">+</span> <span class="new-session-label">New session</span> <kbd>N</kbd></button>
@@ -214,11 +214,11 @@
     <form id="folder-form" class="dialog-body">
       <div class="dialog-heading"><span class="dialog-eyebrow">SESSION FOLDER</span><button type="button" id="cancel-folder" class="icon-button" aria-label="Close new folder">&times;</button></div>
       <h2 id="folder-title">Create a folder.</h2>
-      <p>Add an empty group under the selected project. Drag sessions into it or use its + action to start a conversation there.</p>
+      <p>Create an empty group, then use its + button to start a session.</p>
       <p class="field-note">Project: <strong id="folder-project-label">Select a project from the sidebar</strong></p>
       <label for="folder-name">Folder name</label>
       <input id="folder-name" list="session-folder-options" autocomplete="off" required placeholder="Work/Project" aria-describedby="folder-name-help">
-      <p id="folder-name-help" class="field-note">Use nested names such as Work/Project. Saved in this browser under the selected project until a session is assigned.</p>
+      <p id="folder-name-help" class="field-note">Use Work/Project for nested folders. Empty folders are saved in this browser.</p>
       <p id="folder-error" class="form-error" role="alert" hidden></p>
       <button id="create-folder" class="primary-button" type="submit">Create folder <span aria-hidden="true">&rarr;</span></button>
     </form>
@@ -237,7 +237,7 @@
         <input id="new-folder-create" autocomplete="off" placeholder="Work/Project" aria-describedby="folder-help">
       </div>
       <datalist id="session-folder-options"></datalist>
-      <p id="folder-help" class="field-note">Pick an existing session folder inside this project, or choose Create new folder and enter a name such as Work/Project. Ungrouped leaves the session unassigned. Use a project + in the sidebar to choose the working directory.</p>
+      <p id="folder-help" class="field-note">Use Work/Project for nested folders. To change the working directory, use another project’s + button.</p>
       <label for="new-name">Session name <span class="muted">(optional)</span></label><input id="new-name" maxlength="200" placeholder="What are we working on?" autocomplete="off">
       <p id="new-error" class="form-error" role="alert" hidden></p><button id="create-session" class="primary-button" type="submit">Create session <span aria-hidden="true">&rarr;</span></button>
     </form>
