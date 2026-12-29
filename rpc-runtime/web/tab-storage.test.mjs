@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readTabs, saveTabs, clearTabs } from "./tab-storage.mjs";
+import { readTabs, saveTabs, clearTabs, restartedTabs } from "./tab-storage.mjs";
 
 const KEY = "agentbox.pi.open-tabs.v1";
 const empty = () => ({ ids: [], selected: null });
@@ -14,6 +14,16 @@ function memoryStorage(initial) {
     removeItem: (key) => entries.delete(key),
   };
 }
+
+test("only a running supervisor replacement with matching conversation can inherit a tab", () => {
+  const prior = { id: "old", profile: "default", nativeSessionId: "native" };
+  const restarted = { ...prior, id: "new", restoredFrom: "old", status: "running" };
+  assert.equal(restartedTabs([restarted]).get("old"), "new");
+  assert.equal(restartedTabs([restarted], [prior]).get("old"), "new");
+  for (const change of [{ restoredFrom: undefined }, { status: "failed" }, { profile: "other" }, { nativeSessionId: "other" }]) {
+    assert.equal(restartedTabs([{ ...restarted, ...change }], [prior]).size, 0);
+  }
+});
 
 test("round trips IDs and selection under the versioned key", () => {
   const storage = memoryStorage();

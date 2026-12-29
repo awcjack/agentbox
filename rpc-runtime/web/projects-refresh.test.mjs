@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import vm from "node:vm";
+import { restartedTabs } from "./tab-storage.mjs";
 
 const source = readFileSync(new URL("./app.mjs", import.meta.url), "utf8");
 function harness(request) {
@@ -11,6 +12,9 @@ function harness(request) {
     append(child) { this.children.push(child); },
   };
   const h = {
+    restartedTabs, openTabs: [], records: new Map(),
+    record(id) { if (!h.records.has(id)) h.records.set(id, {}); return h.records.get(id); },
+    activate(meta, options) { h.current = { id: meta.id, record: h.record(meta.id), reconnect: options.reconnect }; },
     profiles: ["old"], profileRoots: new Map([["old", "/old"]]),
     epoch: 1, listVersion: 0, auth: new AbortController(), sessions: [], history: [], historyCursors: new Map(),
     current: { record: { draft: { text: "unsent", images: ["image"] } } },
@@ -33,6 +37,25 @@ const catalog = (path) => {
   if (path === "/v1/sessions") return { sessions: [{ id: "live", profile: "old" }] };
   return { sessions: [{ id: "saved", profile: "new" }] };
 };
+
+test("supervisor restart reconnects the selected tab with its unsent draft, not its outstanding requests", async () => {
+  const { h } = harness(() => ({ sessions: [] }));
+  h.current.id = "before";
+  h.current.record.promptRequest = { id: "pending" };
+  h.records.set("before", h.current.record);
+  h.openTabs = ["before", "background"];
+  h.sessions = h.openTabs.map(id => ({ id, nativeSessionId: `native-${id}`, profile: "old" }));
+  const sessionSnapshot = h.sessions.map(s => ({ ...s, id: `new-${s.id}`, restoredFrom: s.id, status: "running" }));
+  await h.refreshSessions({ sessionSnapshot });
+  assert.deepEqual(h.errors, []);
+  assert.deepEqual(Array.from(h.openTabs), ["new-before", "new-background"]);
+  assert.equal(h.current.id, "new-before");
+  assert.equal(h.current.reconnect, true);
+  assert.equal(h.current.record.draft.text, "unsent");
+  assert.equal(h.current.record.draft.images[0], "image");
+  assert.equal(h.current.record.promptRequest, undefined);
+  assert.deepEqual(h.calls, ["/v1/sync?profile=old"]);
+});
 
 test("poll reconciles reaped sessions with history before removing their rows", async () => {
   let finishHistory;

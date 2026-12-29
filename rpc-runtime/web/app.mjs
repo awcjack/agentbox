@@ -16,7 +16,7 @@ import { readAttachments, attachmentMessage, uploadAttachments, initComposerFile
 import { sessionTitle } from "./session-title.mjs";
 import { modelKey, readHiddenModels, saveHiddenModels, visibleModels } from "./model-visibility.mjs";
 import { STORAGE_KEY, isRememberableToken, readRememberedToken, saveRememberedToken, clearRememberedToken } from "./auth-storage.mjs";
-import { readTabs, saveTabs, clearTabs } from "./tab-storage.mjs";
+import { readTabs, saveTabs, clearTabs, restartedTabs } from "./tab-storage.mjs";
 import { isConnectionInterruption, waitForReconnect } from "./connection.mjs";
 import { transcriptCursor, invalidateTranscript, applyTranscriptEvent } from "./transcript-cache.mjs";
 import { mountBrowserPanel } from "./browser-panel.mjs";
@@ -1055,8 +1055,21 @@ async function refreshSessions({ refreshProjects: projects = false, sessionSnaps
     const nextIds = new Set(nextSessions.map((session) => session.id));
     // Failed history reads must not erase the last known row. Keeping vanished
     // live entries also makes the next lightweight poll retry reconciliation.
+    const replacements = restartedTabs(nextSessions, sessions);
     sessions = [...nextSessions, ...sessions.filter((session) => !nextIds.has(session.id) && failedProfiles.has(session.profile))];
-    renderSessions();
+    const replacement = current && nextSessions.find(session => session.id === replacements.get(current.id));
+    openTabs = [...new Set(openTabs.map(id => {
+      const next = replacements.get(id);
+      if (!next || records.get(id)?.ending) return id;
+      // Keep unsent text/images, not pending RPCs, event cursors or approvals.
+      const draft = records.get(id)?.draft;
+      if (draft && !records.has(next)) record(next).draft = { ...draft, images: draft.images.slice() };
+      return next;
+    }))];
+    if (replacement && !current.record.ending) {
+      activate(replacement, { reconnect: true });
+      showNotice("Pi restarted. Conversation reopened without resending work. Check the history before continuing.");
+    } else renderSessions();
     if (results.some((result) => result.status === "fulfilled" && result.value.truncated)) {
       showNotice("History listing is truncated by the server. Some conversations may not be shown.", true);
     }
@@ -3165,7 +3178,12 @@ async function connectWithToken(nextToken, { remember = false, restoring = false
     else clearRememberedToken(preferenceStorage, token);
     const restored = pendingTabs;
     pendingTabs = null;
-    if (restored) openTabs = restored.ids.filter((id) => sessions.some((session) => session.id === id));
+    if (restored) {
+      const replacements = restartedTabs(sessions);
+      restored.selected = replacements.get(restored.selected) ?? restored.selected;
+      openTabs = [...new Set(restored.ids.map(id => replacements.get(id) ?? id))]
+        .filter(id => sessions.some(session => session.id === id));
+    }
     $("login-dialog").close(); setNetwork("online", "Connected"); updateControls(); renderSessions();
     const selected = sessions.find((session) => session.id === restored?.selected && openTabs.includes(session.id))
       || sessions.find((session) => session.id === openTabs[0]);
