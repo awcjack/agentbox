@@ -1034,7 +1034,9 @@ export function createPiPolicyExtension(dependencies: PiPolicyDependencies = {})
           // A fresh Pi session may not have a file yet. An existing file is
           // a restore even if it has no conversation entries.
           const file = ctx.sessionManager.getSessionFile()
-          if (file) {
+          // Sandboxed RPC pre-creates a single bind-mounted native file. Only
+          // the supervisor's brand-new launch may treat that file as fresh.
+          if (file && !(ctx.mode === "rpc" && env.PI_RPC_FRESH_SESSION_ID && env.PI_RPC_FRESH_SESSION_ID === activeSessionId)) {
             try { await fs.stat(file); return } catch (error) {
               if ((error as NodeJS.ErrnoException).code !== "ENOENT") return
             }

@@ -329,6 +329,13 @@ if (process.argv[2]) {
     await restored.start("startup")
     assert.equal(restored.enabled(), false)
     assert.deepEqual(restored.selected, [])
+    for (const launchId of ["test-session", "different"]) {
+      const seeded = harness(true, true, { env: { PI_RPC_FRESH_SESSION_ID: launchId } })
+      seeded.ctx.mode = "rpc"
+      seeded.ctx.sessionManager.getSessionFile = () => emptySession
+      await seeded.start("startup")
+      assert.equal(seeded.enabled(), launchId === "test-session")
+    }
     const freshFile = harness(true)
     freshFile.ctx.sessionManager.getSessionFile = () => join(root, "not-yet-written.jsonl")
     await freshFile.start("startup")

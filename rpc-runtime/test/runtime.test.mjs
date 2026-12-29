@@ -136,6 +136,14 @@ test("enabled sandbox wraps Pi and creates session storage before launch", { ski
   const command = spawns[0].args.indexOf("/nix/store/00000000000000000000000000000000-pi/bin/pi");
   assert.ok(command > 0);
   assert.deepEqual(spawns[0].args.slice(command + 1), ["--mode", "rpc", "--session-dir", sessionDir, "--session-id", id, "--approve"]);
+  const second = await createSession(baseUrl, { profile: "default" });
+  for (const [index, native] of [id, second].entries()) {
+    const { args, options } = spawns[index];
+    assert.equal(options.env.PI_RPC_FRESH_SESSION_ID, native);
+    assert.equal(options.env.PI_RPC_PRIVATE_HISTORY, "1");
+    const sources = args.flatMap((arg, i) => arg === "--bind" && args[i + 1].startsWith(sessionDir) ? [args[i + 1]] : []);
+    assert.deepEqual(sources, [join(sessionDir, `${native}.jsonl`), join(sessionDir, ".families", native)]);
+  }
 });
 
 test("sandbox policy failures never spawn an unconfined Pi", { skip: process.platform !== "linux" }, async (t) => {

@@ -1031,7 +1031,10 @@ immediate child of `root` into a profile (`cwd=<root>/<name>`,
 `sessionDir=<sessionDirPrefix>/--<name>--`) at startup. Explicit profiles win on
 name conflicts; discovery skips `exclude` / `excludePrefixes`, invalid names,
 non-directories, and symlink escapes. Restart pi-rpc to pick up new folders.
-This is soft project selection inside one container, not hard isolation. New
+With the default RPC sandbox, each main session sees only its own native
+history file and workflow task directory, not sibling conversations. Sessions
+in the same folder still share source files, project instructions, Git state
+and any external services. This is not multi-user isolation. New
 session chooses a sidebar session-folder label such as `Work/Project`;
 it starts Pi in the configured profile cwd. Folder headings also have a **+**
 action to start a conversation in that group. Folder labels do not select a server

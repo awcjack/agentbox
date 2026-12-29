@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { constants } from "node:fs";
-import { link, lstat, mkdir, open, opendir, realpath, rename, unlink } from "node:fs/promises";
+import { link, lstat, mkdir, mkdtemp, open, opendir, realpath, rename, rm, unlink, writeFile } from "node:fs/promises";
+import { visitTaskHistories, workflowTasks } from "./usage.mjs";
 import { basename, join, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { containsFolder } from "./folders.mjs";
@@ -153,6 +154,84 @@ export async function resolveHistorySession(profile, id, { details = false, sele
   } catch { return null; }
 }
 
+// The profile directory and .families index stay supervisor-only. A sandbox
+// can change its own transcript and files inside its task directory, never the
+// names or destinations the supervisor uses for the next mount.
+async function familyPath(root, id, create = false) {
+  if (!NATIVE_SESSION_ID_RE.test(id) || await realpath(root) !== root) throw new Error("invalid family root");
+  const families = join(root, ".families");
+  if (create) await mkdir(families, { recursive: true, mode: 0o700 });
+  if (!(await lstat(families)).isDirectory()) throw new Error("unsafe family index");
+  return join(families, id.toLowerCase());
+}
+
+async function removeFamily(root, id) {
+  try { await rm(await familyPath(root, id), { recursive: true, force: true }); }
+  catch (error) { if (error.code !== "ENOENT") throw error; }
+}
+
+// Snapshot authorized children, never link them: a fork must not write through
+// to the original. Missing legacy files stay unavailable, not shared mounts.
+async function copyTasks(source, target, cwd, entries, maxBytes, moving = false) {
+  const branch = conversationBranch({ entries, leafId: entries.at(-1)?.id ?? null });
+  let copied = 0;
+  await visitTaskHistories(source, workflowTasks(moving ? entries : branch), maxBytes, async (id, records) => {
+    if (records.partial) return;
+    const data = [{ ...records.header, cwd }, ...records.entries].map(line => JSON.stringify(line)).join("\n") + "\n";
+    await writeFile(join(target, `child_${id}.jsonl`), data, { flag: "wx", mode: 0o600 });
+    copied++;
+  });
+  // Moves remove the source directory. Never discard oversized, ambiguous,
+  // partial or otherwise unrecognized files as a side effect of a move.
+  if (moving) {
+    for await (const _entry of await opendir(source.sessionDir)) {
+      if (--copied < 0) throw new Error("not all task histories could be moved");
+    }
+    if (copied !== 0) throw new Error("source task directory changed");
+  }
+}
+
+export async function preparePrivateHistory(profile, id, resumePath, maxBytes, fork) {
+  const root = resumePath ? resolve(resumePath, "..") : profile.sessionDir;
+  if (![profile.sessionDir, ...(profile.extraSessionDirs ?? [])].includes(root)) throw new Error("unapproved history root");
+  const tasks = await familyPath(root, id, true);
+  const timestamp = new Date().toISOString();
+  const file = resumePath ?? join(root, `${id}.jsonl`);
+  if (!resumePath) {
+    await mkdir(tasks, { mode: 0o700 });
+    const header = { type: "session", version: 3, id, timestamp, cwd: profile.cwd };
+    await writeFile(file, JSON.stringify(header) + "\n", { flag: "wx", mode: 0o600 });
+  } else {
+    const existing = await lstat(tasks).catch(error => { if (error.code !== "ENOENT") throw error; });
+    if (existing && (!existing.isDirectory() || fork)) throw new Error("invalid family directory");
+    if (!existing) {
+      const temp = await mkdtemp(`${tasks}.new-`);
+      try {
+        if (fork) await copyTasks(fork.source, temp, profile.cwd, fork.entries, maxBytes, fork.moving);
+        else {
+          // First sandboxed resume of a flat, pre-isolation session only.
+          // Never consult the flat child store again after initialization.
+          const handle = await open(file, READ_FLAGS);
+          try {
+            const info = await handle.stat();
+            if (!info.isFile() || info.nlink !== 1) throw new Error("invalid parent history");
+            if (info.size <= maxBytes) {
+              const buffer = Buffer.alloc(info.size);
+              const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
+              const lines = buffer.subarray(0, bytesRead).toString("utf8").trimEnd().split("\n");
+              const [header, ...entries] = lines.map(line => JSON.parse(line));
+              if (header.id !== id || header.cwd !== profile.cwd) throw new Error("parent changed");
+              if (header.version === 3) await copyTasks({ cwd: profile.cwd, sessionDir: root }, temp, profile.cwd, entries, maxBytes);
+            }
+          } finally { await handle.close(); }
+        }
+        await rename(temp, tasks);
+      } finally { await rm(temp, { recursive: true, force: true }); }
+    }
+  }
+  return { file, tasks, id };
+}
+
 // Persist a missing-project fallback before Pi opens the session: newer Pi
 // versions validate the header cwd even when the child is spawned elsewhere.
 export async function rebaseHistorySession(profile, id, saved, maxBytes) {
@@ -282,7 +361,7 @@ export async function withNativeHistory(profile, id, operation) {
         const current = await lstat(root), pinned = await directory.stat();
         if (current.dev !== pinned.dev || current.ino !== pinned.ino) throw new Error("history directory changed");
       };
-      return await operation({ handle, info: parsed.info, saved, version, verify,
+      return await operation({ handle, info: parsed.info, saved, root, version, verify,
         marker: join(base, `.archived-${id.toLowerCase()}`) });
     } finally { await handle.close(); }
   } finally { await directory.close(); }
@@ -292,7 +371,7 @@ export async function withNativeHistory(profile, id, operation) {
 // Delete the JSONL first: a failed unlink must never make it visible again.
 export async function changeStoredHistory(profile, profileName, id, action, expected) {
   if (process.platform !== "linux") throw new Error("history cleanup requires procfs");
-  return withNativeHistory(profile, id, async ({ saved, marker, version, verify }) => {
+  return withNativeHistory(profile, id, async ({ saved, root, marker, version, verify }) => {
     if (expected && expected.version !== version) throw new Error("history changed");
     if (action === "archive") {
       await verify();
@@ -308,7 +387,8 @@ export async function changeStoredHistory(profile, profileName, id, action, expe
     await unlink(saved);
     // Once the transcript is gone, still publish a tombstone even if a
     // sidecar disappears or becomes inaccessible during cleanup.
-    for (const cleanup of [() => unlink(marker), () => removeSessionFolder(profile, profileName, id)]) {
+    for (const cleanup of [() => unlink(marker), () => removeSessionFolder(profile, profileName, id),
+      () => removeFamily(root, id)]) {
       try { await cleanup(); }
       catch (error) {
         if (error.code !== "ENOENT") process.stderr.write("pi-rpc: unable to remove a purged history sidecar\n");
@@ -374,12 +454,27 @@ export async function moveHistorySession(sourceProfile, sourceProfileName, targe
     } catch (error) { if (error.code !== "ENOENT") throw error; }
 
     destination = join(targetRoot, basename(sourcePath));
+    const oldTasks = await familyPath(sourceRoot, id).catch(error => { if (error.code !== "ENOENT") throw error; });
+    const family = oldTasks && await lstat(oldTasks).catch(error => { if (error.code !== "ENOENT") throw error; });
     const temporary = join(targetRoot, `.move-${id}.tmp`);
     const child = await open(temporary, "wx", 0o600);
     try {
       await child.writeFile(content);
       await child.sync();
-      await link(temporary, destination); // Fail closed if the destination already exists.
+      let prepared = false;
+      if (family) {
+        if (!family.isDirectory()) throw new Error("invalid source task directory");
+        const entries = content.toString("utf8").trimEnd().split("\n").slice(1).map(line => JSON.parse(line));
+        await preparePrivateHistory(targetProfile, id, destination, maxBytes, {
+          source: { cwd: saved.cwd, sessionDir: oldTasks }, entries, moving: true,
+        });
+        prepared = true;
+      }
+      try { await link(temporary, destination); }
+      catch (error) {
+        if (prepared) await removeFamily(targetRoot, id);
+        throw error;
+      }
     } finally {
       await child.close();
       await unlink(temporary).catch((error) => { if (error.code !== "ENOENT") throw error; });
@@ -402,6 +497,7 @@ export async function moveHistorySession(sourceProfile, sourceProfileName, targe
       });
     }
     await unlink(sourcePath);
+    if (family) await removeFamily(sourceRoot, id);
   } else if (saved?.path && saved.path !== destination) {
     const sourceRoot = resolve(saved.path, "..");
     try {

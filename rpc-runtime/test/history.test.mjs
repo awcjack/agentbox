@@ -4,7 +4,7 @@ import { mkdtemp, mkdir, readFile, readdir, realpath, rm, stat, symlink, utimes,
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import test from "node:test";
-import { listSessionFolders, writeSessionFolder, deleteSessionFolder, sessionFolderMatches, normalizeSessionFolder, sessionFolderDirectory, archiveHistory, createConversationHistory, listHistory, moveHistorySession, NATIVE_SESSION_ID_RE, resolveHistorySession } from "../history.mjs";
+import { preparePrivateHistory, changeStoredHistory, listSessionFolders, writeSessionFolder, deleteSessionFolder, sessionFolderMatches, normalizeSessionFolder, sessionFolderDirectory, archiveHistory, createConversationHistory, listHistory, moveHistorySession, NATIVE_SESSION_ID_RE, resolveHistorySession } from "../history.mjs";
 
 const ID = "01991817-3dac-7000-8123-0123456789ab";
 const OLD_ID = "3d90a428-2ed7-4a53-8aef-b5f5489f0e63";
@@ -14,6 +14,53 @@ async function fixture(t) {
   return { root, profile: { sessionDir: root, cwd: "/workspace" } };
 }
 function header(id = ID, cwd = "/workspace") { return JSON.stringify({ type: "session", version: 3, id, cwd }); }
+
+test("private histories migrate only authorized tasks, never rescan flat storage, and fork independent copies", async t => {
+  const { root, profile } = await fixture(t);
+  const taskId = `pi-workflow-${ID}`, unrelated = `pi-workflow-${OLD_ID}`;
+  const record = { type: "message", id: "m", parentId: null, message: { role: "toolResult", toolName: "task", details: { results: [{ taskId }] } } };
+  const file = join(root, `parent_${ID}.jsonl`);
+  await writeFile(file, `${header()}\n${JSON.stringify(record)}\n`);
+  for (const id of [taskId, unrelated]) await writeFile(join(root, `legacy_${id}.jsonl`), `${header(id)}\n`);
+  const owner = await preparePrivateHistory(profile, ID, file, 4096);
+  const childName = `child_${taskId}.jsonl`;
+  assert.deepEqual(await readdir(owner.tasks), [childName]);
+  await writeFile(file, `${header()}\n${JSON.stringify(record).replace(taskId, unrelated)}\n`);
+  assert.deepEqual(await preparePrivateHistory(profile, ID, file, 4096), owner);
+  assert.deepEqual(await readdir(owner.tasks), [childName]);
+  const forkPath = join(root, `fork_${OLD_ID}.jsonl`);
+  await writeFile(forkPath, `${header(OLD_ID)}\n${JSON.stringify(record)}\n`);
+  const fork = await preparePrivateHistory(profile, OLD_ID, forkPath, 4096, {
+    source: { cwd: profile.cwd, sessionDir: owner.tasks }, entries: [record],
+  });
+  assert.notEqual(fork.tasks, owner.tasks);
+  assert.deepEqual(await readdir(fork.tasks), [childName]);
+  await writeFile(join(owner.tasks, childName), "changed");
+  assert.equal(await readFile(join(fork.tasks, childName), "utf8"), `${header(taskId)}\n`);
+  const dest = { cwd: "/project", sessionDir: join(root, "destination") };
+  await moveHistorySession(profile, "default", dest, "project", OLD_ID, { maxBytes: 4096 });
+  const moved = await preparePrivateHistory(dest, OLD_ID, await resolveHistorySession(dest, OLD_ID), 4096);
+  assert.equal(JSON.parse(await readFile(join(moved.tasks, childName), "utf8")).cwd, dest.cwd);
+  await assert.rejects(stat(fork.tasks), { code: "ENOENT" });
+  if (process.platform === "linux") {
+    await archiveHistory(dest, OLD_ID);
+    await changeStoredHistory(dest, "project", OLD_ID, "purge");
+    await assert.rejects(stat(moved.tasks), { code: "ENOENT" });
+    assert.deepEqual(await readdir(owner.tasks), [childName]);
+  }
+});
+
+test("private histories reject symlinked task roots and reused fresh IDs", async t => {
+  const { root, profile } = await fixture(t);
+  const session = await preparePrivateHistory(profile, ID, undefined, 4096);
+  await assert.rejects(preparePrivateHistory(profile, ID, undefined, 4096));
+  await rm(session.tasks, { recursive: true });
+  await symlink(root, session.tasks);
+  await assert.rejects(preparePrivateHistory(profile, ID, session.file, 4096));
+  await rm(join(root, ".families"), { recursive: true });
+  await symlink(root, join(root, ".families"));
+  await assert.rejects(preparePrivateHistory(profile, ID, session.file, 4096));
+});
 
 test("archives persist without modifying history and reject unsafe markers", async (t) => {
   const { root, profile } = await fixture(t);

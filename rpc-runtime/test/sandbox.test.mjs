@@ -14,7 +14,12 @@ function fixture(t) {
   const cwd = join(root, "project");
   const sessionDir = join(root, "sessions-project");
   for (const dir of [cwd, sessionDir, join(root, "sibling"), join(root, "extra-ro"), join(root, "extra-rw")]) mkdirSync(dir);
-  return { root, profile: { cwd, sessionDir }, sandbox: { enable: true, executable: "/nonexistent/bwrap", readOnlyPaths: [], readWritePaths: [] }, executable: "/bin/sh", args: ["-c", "true"] };
+  const id = "00000000-0000-4000-8000-000000000001";
+  const file = join(sessionDir, `${id}.jsonl`), tasks = join(sessionDir, ".families", id);
+  mkdirSync(tasks, { recursive: true });
+  writeFileSync(file, "own");
+  writeFileSync(join(sessionDir, "other.jsonl"), "sibling");
+  return { root, history: { id, file, tasks }, profile: { cwd, sessionDir }, sandbox: { enable: true, executable: "/nonexistent/bwrap", readOnlyPaths: [], readWritePaths: [] }, executable: "/bin/sh", args: ["-c", "true"] };
 }
 const enabledTest = process.platform === "linux" ? test : test.skip;
 function mounts(args, flag) {
@@ -44,7 +49,7 @@ enabledTest("output mount follows writable source restrictions and cannot alias 
   assert.throws(() => buildSandboxLaunch({ ...input, outputDir, sandbox: { ...input.sandbox, readOnlyPaths: [outputDir] } }), /overlap/);
 });
 
-enabledTest("uses isolated namespaces, private runtime trees, and only two default RW mounts", (t) => {
+enabledTest("isolates the history root, exposing only the parent file and its own task directory", (t) => {
   const input = fixture(t);
   const result = buildSandboxLaunch(input);
   assert.equal(result.executable, input.sandbox.executable);
@@ -52,7 +57,10 @@ enabledTest("uses isolated namespaces, private runtime trees, and only two defau
   // Keep the exact clone signature in security/seccomp/browser-rpc.nix valid.
   assert.deepEqual(result.args.filter((arg) => arg.startsWith("--unshare-")),
     ["--unshare-user", "--unshare-pid", "--unshare-ipc", "--unshare-uts"]);
-  assert.deepEqual(mounts(result.args, "--bind"), [[input.profile.cwd, input.profile.cwd], [input.profile.sessionDir, input.profile.sessionDir]]);
+  const { file, tasks } = input.history;
+  assert.deepEqual(mounts(result.args, "--bind"), [[input.profile.cwd, input.profile.cwd], [file, file], [tasks, join(input.profile.sessionDir, ".tasks")]]);
+  assert.throws(() => buildSandboxLaunch({ ...input, history: { ...input.history, tasks: input.profile.sessionDir } }), /invalid isolated/);
+  assert.throws(() => buildSandboxLaunch({ ...input, history: { ...input.history, file: join(input.profile.sessionDir, "other.jsonl") } }), /invalid isolated/);
   assert.deepEqual(mounts(result.args, "--tmpfs").map(([path]) => path), ["/tmp", "/run", "/home/agent"]);
   assert.ok(result.args.includes("--proc"));
   assert.ok(result.args.includes("--dev"));
@@ -320,7 +328,7 @@ enabledTest("bubblewrap integration: sibling files/symlink escape hidden, projec
     return t.skip("kernel/container disallows bubblewrap user namespaces");
   }
   assert.equal(probe.status, 0, probe.stderr || probe.error?.message);
-  input.args = ["-peu", "-c", `test ! -e "$1"; test ! -e escape/fixture-secret; test ! -e /dev/sda; printf project > written; printf session > "$2/written"; ! printf changed > "$3/marker"; test ! -e /home/agent/.ssh
+  input.args = ["-peu", "-c", `test ! -e "$1"; test ! -e escape/fixture-secret; test ! -e /dev/sda; printf project > written; test ! -e "$2/other.jsonl"; test ! -e "$2/.families"; printf parent > "$2/${input.history.id}.jsonl"; printf session > "$2/.tasks/written"; ! printf changed > "$3/marker"; test ! -e /home/agent/.ssh
 printf output > /mnt/data/written
 agent=/home/agent/.pi/agent
 test ! -e "$agent/auth.json.lock"
@@ -359,7 +367,9 @@ case "$identity" in 'Sandbox Test <sandbox@example.invalid> '*) ;; *) exit 1 ;; 
   assert.equal(defaults.output[7], "");
   assert.equal(readFileSync(join(input.outputDir, "written"), "utf8"), "output");
   assert.equal(readFileSync(join(input.profile.cwd, "written"), "utf8"), "project");
-  assert.equal(readFileSync(join(input.profile.sessionDir, "written"), "utf8"), "session");
+  assert.equal(readFileSync(join(input.history.tasks, "written"), "utf8"), "session");
+  assert.equal(readFileSync(input.history.file, "utf8"), "parent");
+  assert.equal(readFileSync(join(input.profile.sessionDir, "other.jsonl"), "utf8"), "sibling");
   assert.equal(readFileSync(join(readonly, "marker"), "utf8"), "unchanged");
   assert.match(readFileSync(join(input.root, "fixture-gitconfig"), "utf8"), /name = Sandbox Test/);
 });

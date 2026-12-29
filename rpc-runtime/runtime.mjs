@@ -1,17 +1,17 @@
 import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync } from "node:fs";
-import { mkdir, mkdtemp, writeFile, rename, rm, stat, open, opendir, realpath } from "node:fs/promises";
+import { mkdir, mkdtemp, writeFile, rename, rm, stat } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { createServer } from "node:http";
 import { normalize as normalizePath } from "node:path";
 import { createHistorySync, retentionAction } from "./history-sync.mjs";
 import { createHistoryPages, PageError } from "./history-pages.mjs";
-import { changeStoredHistory, normalizeSessionFolder, sessionFolderDirectory, writeSessionFolder, listSessionFolders, deleteSessionFolder, sessionFolderMatches, archiveHistory, listHistory, moveHistorySession, resolveHistorySession, rebaseHistorySession, createConversationHistory, ConversationHistoryError, conversationBranch, conversationDraft, NATIVE_SESSION_ID_RE } from "./history.mjs";
+import { preparePrivateHistory, changeStoredHistory, normalizeSessionFolder, sessionFolderDirectory, writeSessionFolder, listSessionFolders, deleteSessionFolder, sessionFolderMatches, archiveHistory, listHistory, moveHistorySession, resolveHistorySession, rebaseHistorySession, createConversationHistory, ConversationHistoryError, conversationBranch, conversationDraft, NATIVE_SESSION_ID_RE } from "./history.mjs";
 import { isDeepStrictEqual } from "node:util";
 import { browseFolders, containsFolder, selectFolder } from "./folders.mjs";
-import { spawnWithSessionCaches, buildSandboxLaunch, SANDBOX_OUTPUT_PATH } from "./sandbox.mjs";
+import { spawnWithSessionCaches, buildSandboxLaunch, validateHistoryRoot, SANDBOX_OUTPUT_PATH } from "./sandbox.mjs";
 import { DownloadError, readWorkspaceDownload } from "./downloads.mjs";
 import { createBrowserClient } from "./browser-channel.mjs";
 import { createEvidenceStore } from "./browser-evidence.mjs";
@@ -24,7 +24,7 @@ import { discoverOrphanSessionDirs, discoverWorkspaceProfiles, PROFILE_NAME_RE }
 import { messageTitle } from "./web/session-title.mjs";
 import { createProjectMcpStore, managedMcpServerNames, MAX_PROJECT_MCP_BYTES, PROJECT_MCP_ENV, validateHiddenMcp } from "./project-mcp.mjs";
 
-const TASK_ID_RE = /^pi-workflow-[0-9a-f]{8}-[0-9a-f]{4}-[47][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+import { TASK_ID_RE, workflowTasks, visitTaskHistories } from "./usage.mjs";
 const MAX_ENTRIES = 10_000;
 
 function taskIds(details) {
@@ -33,66 +33,20 @@ function taskIds(details) {
 }
 
 // Progress alone is not authority: its call must exist on the current parent branch.
-function parentHasTask(data, taskId, progress, nativeSessionId) {
+function parentTasks(data, progress, nativeSessionId) {
   if (!Array.isArray(data?.entries) || data.entries.length > MAX_ENTRIES) throw new Error("invalid parent snapshot");
-  const branch = conversationBranch(data);
-  return branch.some(({ type, message }) => type === "message" && (
-    (message?.role === "toolResult" && message.toolName === "task" && taskIds(message.details).includes(taskId))
-    || (message?.role === "assistant" && Array.isArray(message.content) && message.content.some((block) =>
-      block?.type === "toolCall" && block.name === "task"
-      && progress?.get(block.id)?.nativeSessionId === nativeSessionId
-      && progress.get(block.id).taskIds.includes(taskId)))
-  ));
+  return workflowTasks(conversationBranch(data), progress, nativeSessionId);
 }
 
-// Only the inherited primary directory is searched, never caller-supplied paths or
-// orphan directories. A directory fd pins traversal on Linux, including renames.
 async function readSubagentHistory(profile, taskId, maxBytes) {
-  if (!TASK_ID_RE.test(taskId) || !profile.sessionDir) throw new Error("history unavailable");
-  const root = resolve(profile.sessionDir);
-  if (await realpath(root) !== root) throw new Error("symlink directory");
-  const directory = await open(root, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
   let match;
-  try {
-    const base = process.platform === "linux" ? `/proc/self/fd/${directory.fd}` : root;
-    const scan = await opendir(base);
-    let visited = 0;
-    for await (const entry of scan) {
-      if (++visited > MAX_ENTRIES) throw new Error("too many files");
-      if (!entry.isFile() || !entry.name.endsWith(`_${taskId}.jsonl`)) continue;
-      const handle = await open(join(base, entry.name), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-      try {
-        const info = await handle.stat();
-        if (!info.isFile() || info.size > maxBytes) throw new Error("invalid history size");
-        const buffer = Buffer.alloc(info.size);
-        let offset = 0;
-        while (offset < buffer.length) {
-          const { bytesRead } = await handle.read(buffer, offset, buffer.length - offset, offset);
-          if (!bytesRead) throw new Error("history truncated");
-          offset += bytesRead;
-        }
-        // Pi appends newline-terminated records. Ignore only the uncommitted tail.
-        const end = buffer.lastIndexOf(10);
-        if (end < 0) throw new Error("missing header");
-        const lines = new TextDecoder("utf-8", { fatal: true }).decode(buffer.subarray(0, end)).split("\n");
-        if (lines.length > MAX_ENTRIES + 1) throw new Error("too many entries");
-        const [header, ...entries] = lines.map((line) => JSON.parse(line));
-        if (header.type !== "session" || header.version !== 3 || header.id !== taskId || header.cwd !== profile.cwd) throw new Error("invalid header");
-        const leafId = entries.at(-1)?.id ?? null;
-        const branch = conversationBranch({ entries, leafId });
-        if (match) throw new Error("ambiguous history");
-        match = { leafId, messages: branch.filter((entry) => entry.type === "message").map(({ id, parentId, message }) => ({ entryId: id, parentId, message })) };
-      } finally { await handle.close(); }
-    }
-    if (await realpath(root) !== root) throw new Error("directory changed");
-    const current = await open(root, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
-    try {
-      const a = await directory.stat(), b = await current.stat();
-      if (a.dev !== b.dev || a.ino !== b.ino) throw new Error("directory changed");
-    } finally { await current.close(); }
-    if (!match) throw new Error("history unavailable");
-    return match;
-  } finally { await directory.close(); }
+  await visitTaskHistories(profile, new Set([taskId]), maxBytes, (_, { entries }) => {
+    const leafId = entries.at(-1)?.id ?? null;
+    const branch = conversationBranch({ entries, leafId });
+    match = { leafId, messages: branch.filter(entry => entry.type === "message").map(({ id, parentId, message }) => ({ entryId: id, parentId, message })) };
+  });
+  if (!match) throw new Error("history unavailable");
+  return match;
 }
 
 const WEB_DIR = new URL("./web/", import.meta.url);
@@ -912,7 +866,7 @@ function sandboxStorage(kind, profileName, sessionDir, nativeId) {
 }
 
 class Session extends EventEmitter {
-  constructor({ id, profileName, profile, resume, resumePath, name, folder, config, hiddenMcp, browserIdleTimeoutMs, evidence, postBroker, defaultsStore, spawnProcess, signalProcessGroup, now, uuid, diagnose }) {
+  constructor({ id, profileName, profile, resume, resumePath, privateHistory, name, folder, config, hiddenMcp, browserIdleTimeoutMs, evidence, postBroker, defaultsStore, spawnProcess, signalProcessGroup, now, uuid, diagnose }) {
     super();
     this.id = id;
     this.profileName = profileName;
@@ -959,13 +913,14 @@ class Session extends EventEmitter {
 
     const args = ["--mode", "rpc"];
     if (profile.sessionDir) args.push("--session-dir", profile.sessionDir);
-    if (resume) args.push("--session", resumePath);
+    if (resume) args.push("--session", privateHistory ? join(profile.sessionDir, basename(resumePath)) : resumePath);
     else args.push("--session-id", this.nativeSessionId);
     if (name) args.push("--name", name);
     args.push(...profile.args);
     let sandbox = config.sandbox;
     if (sandbox.enable) {
-      mkdirSync(profile.sessionDir, { recursive: true, mode: 0o700 });
+      if (!privateHistory || privateHistory.id !== this.nativeSessionId) throw new Error("missing private session storage");
+      this.taskProfile = { cwd: profile.cwd, sessionDir: privateHistory.tasks };
       this.uploads = sandboxStorage("upload", profileName, profile.sessionDir, this.nativeSessionId);
       this.outputs = sandboxStorage("output", profileName, profile.sessionDir, this.nativeSessionId);
       sandbox = { ...sandbox, readOnlyPaths: [...sandbox.readOnlyPaths, this.uploads.path] };
@@ -980,6 +935,12 @@ class Session extends EventEmitter {
     const catalog = sandbox.enable && profile.env.PI_OFFLINE === undefined && !args.includes("--offline")
       ? config.publicCatalog?.seed() : undefined;
     const env = { ...SAFE_CHILD_ENV, ...profile.env, PI_AGENTBOX_RPC: "1" };
+    delete env.PI_RPC_FRESH_SESSION_ID;
+    delete env.PI_RPC_PRIVATE_HISTORY;
+    if (privateHistory) {
+      env.PI_RPC_PRIVATE_HISTORY = "1";
+      if (!resume) env.PI_RPC_FRESH_SESSION_ID = id;
+    }
     delete env[PROJECT_MCP_ENV];
     if (hiddenMcp.length) env[PROJECT_MCP_ENV] = JSON.stringify(hiddenMcp);
     this.evidence = evidence;
@@ -998,7 +959,7 @@ class Session extends EventEmitter {
     if (defaultsRpcFd === 6) env.PI_DEFAULTS_RPC_FD = "6";
     let launch;
     this.child = spawnWithSessionCaches(sandbox, cacheMounts => {
-      launch = buildSandboxLaunch({ sandbox, profile, outputDir: this.outputs?.path, executable: config.executable, args, browserRpcFd, postRpcFd, defaultsRpcFd, seedCatalog: Boolean(catalog) }, { cacheMounts });
+      launch = buildSandboxLaunch({ sandbox, profile, history: privateHistory, outputDir: this.outputs?.path, executable: config.executable, args, browserRpcFd, postRpcFd, defaultsRpcFd, seedCatalog: Boolean(catalog) }, { cacheMounts });
       return spawnProcess(launch.executable, launch.args, {
         cwd: profile.cwd,
         env,
@@ -1254,7 +1215,8 @@ class Session extends EventEmitter {
           this.evidence.dispose();
           this.browserChannel?.close();
         }
-        this.nativeSessionId = record.data.sessionId;
+        // Sandboxed mount ownership must never follow an ID reported by Pi.
+        if (!this.taskProfile) this.nativeSessionId = record.data.sessionId;
         this.truncated = false;
       }
       if (Number.isSafeInteger(record.data.pendingMessageCount)) this.agentQueued = record.data.pendingMessageCount > 0;
@@ -2249,7 +2211,9 @@ export function createRuntime(runtimeConfig, dependencies = {}) {
         if (activeSessions >= config.limits.maxSessions) throw new HttpError(429, "session_limit", "maximum active session count reached");
         const id = uuid();
         let session;
-        const creationKey = body.resume ? resumeKey : id;
+        // The sandbox publishes even a fresh header before spawning. Reserve
+        // its native ID against resume, archive, move and retention meanwhile.
+        const creationKey = body.resume ? resumeKey : `resume:${id.toLowerCase()}`;
         creating.add(creationKey);
         try {
           const hiddenMcp = await readProjectMcp(body.profile);
@@ -2291,7 +2255,15 @@ export function createRuntime(runtimeConfig, dependencies = {}) {
             }
           }
           if (shuttingDown) throw new HttpError(503, "shutting_down", "runtime is shutting down");
-          session = new Session({ id, evidence: evidenceOwner && bindEvidence(id, evidenceOwner), profileName: body.profile, profile, resume: body.resume, resumePath, name: body.name, folder, config, hiddenMcp, browserIdleTimeoutMs, postBroker, defaultsStore, spawnProcess, signalProcessGroup, now, uuid, diagnose });
+          let privateHistory;
+          if (config.sandbox.enable) {
+            await mkdir(profile.sessionDir, { recursive: true, mode: 0o700 });
+            validateHistoryRoot(profile.cwd, profile.sessionDir);
+            if (resumePath) validateHistoryRoot(profile.cwd, dirname(resumePath));
+            privateHistory = await preparePrivateHistory(profile, body.resume ?? id, resumePath, config.limits.maxRecordBytes);
+            if (shuttingDown) throw new HttpError(503, "shutting_down", "runtime is shutting down");
+          }
+          session = new Session({ id, privateHistory, evidence: evidenceOwner && bindEvidence(id, evidenceOwner), profileName: body.profile, profile, resume: body.resume, resumePath, name: body.name, folder, config, hiddenMcp, browserIdleTimeoutMs, postBroker, defaultsStore, spawnProcess, signalProcessGroup, now, uuid, diagnose });
           if (saved?.selection) {
             session.conversationLocked = true;
             preparing.add(session);
@@ -2359,15 +2331,16 @@ export function createRuntime(runtimeConfig, dependencies = {}) {
         if (!state.success || state.data?.sessionId !== nativeSessionId) throw new HttpError(409, "conversation_stale", "parent identity could not be confirmed");
         const entries = await session.sendCommand({ type: "get_entries" }, true);
         validate();
-        let authorized = false;
+        const taskProfile = session.taskProfile ?? session.profile;
+        let tasks;
         try {
           if (!entries.success) throw new Error();
-          authorized = parentHasTask(entries.data, taskId, session.subagentProgress, nativeSessionId);
+          tasks = parentTasks(entries.data, session.subagentProgress, nativeSessionId);
         } catch { throw new HttpError(502, "invalid_snapshot", "Pi did not return a valid parent tree"); }
-        if (!authorized) throw new HttpError(404, "subagent_not_found", "task is not a child of this parent branch");
+        if (!tasks.has(taskId)) throw new HttpError(404, "subagent_not_found", "task is not a child of this parent branch");
         // Authorization must precede all filesystem access, including directory scans.
         let transcript;
-        try { transcript = await readSubagentHistory(session.profile, taskId, config.limits.maxRecordBytes); }
+        try { transcript = await readSubagentHistory(taskProfile, taskId, config.limits.maxRecordBytes); }
         catch { throw new HttpError(404, "subagent_history_unavailable", "unique bounded child history is not available"); }
         validate();
         return json(response, 200, { nativeSessionId, taskId, ...transcript });
@@ -2538,7 +2511,10 @@ export function createRuntime(runtimeConfig, dependencies = {}) {
           }
           if (shuttingDown) throw new HttpError(503, "shutting_down", "runtime is shutting down");
           try {
-            child = new Session({ id: body.action === "fork" ? uuid() : session.id, profileName: session.profileName, profile: session.profile,
+            const privateHistory = config.sandbox.enable ? await preparePrivateHistory(session.profile, nativeId, path, config.limits.maxRecordBytes,
+              { source: session.taskProfile, entries: prefix }) : undefined;
+            if (shuttingDown) throw new Error("runtime is shutting down");
+            child = new Session({ privateHistory, id: body.action === "fork" ? uuid() : session.id, profileName: session.profileName, profile: session.profile,
               resume: nativeId, resumePath: path, config, hiddenMcp, browserIdleTimeoutMs, postBroker, defaultsStore, spawnProcess, signalProcessGroup, now, uuid, diagnose });
           } catch { throw new HttpError(502, "spawn_failed", "failed to start conversation child; source is unchanged"); }
           child.conversationLocked = true;
@@ -2840,4 +2816,4 @@ export function createRuntime(runtimeConfig, dependencies = {}) {
   return { config, server, sessions, listen, close, runRetention };
 }
 
-export const internals = { parentHasTask, readSubagentHistory, attachLfJsonReader, HARD_FORBIDDEN_COMMANDS, discoverWorkspaceProfiles, PROFILE_NAME_RE };
+export const internals = { parentTasks, readSubagentHistory, attachLfJsonReader, HARD_FORBIDDEN_COMMANDS, discoverWorkspaceProfiles, PROFILE_NAME_RE };

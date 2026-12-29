@@ -308,7 +308,11 @@ assert.equal(spawnCalls.length, unknownResumeCallCount)
 
 // Persisted parents route both fresh and resumed children into the same custom directory.
 // Keep the default fixture context API minimal to cover older/missing getSessionFile.
-for (const sessionFile of ["/tmp/custom rpc sessions/parent.jsonl", undefined, "", "parent.jsonl"]) {
+const originalPrivateHistory = process.env.PI_RPC_PRIVATE_HISTORY
+for (const sessionFile of ["/tmp/custom rpc sessions/parent.jsonl", undefined, "", "parent.jsonl", "/tmp/private/parent.jsonl"]) {
+  const isolated = sessionFile === "/tmp/private/parent.jsonl"
+  if (isolated) process.env.PI_RPC_PRIVATE_HISTORY = "1"
+  else delete process.env.PI_RPC_PRIVATE_HISTORY
   const storage = harness({
     readFile: async () => config,
     getPiInvocation: (args: string[]) => ({ command: "/exact/pi", args }),
@@ -331,12 +335,14 @@ for (const sessionFile of ["/tmp/custom rpc sessions/parent.jsonl", undefined, "
   for (const call of [freshCall, spawnCalls.at(-1)!]) {
     if (sessionFile?.startsWith("/")) {
       assert.equal(call.args.filter((arg) => arg === "--session-dir").length, 1)
-      assert.equal(call.args[call.args.indexOf("--session-dir") + 1], "/tmp/custom rpc sessions")
+      assert.equal(call.args[call.args.indexOf("--session-dir") + 1], isolated ? "/tmp/private/.tasks" : "/tmp/custom rpc sessions")
     } else {
       assert.equal(call.args.includes("--session-dir"), false, "unavailable paths must not become directory arguments")
     }
   }
 }
+if (originalPrivateHistory === undefined) delete process.env.PI_RPC_PRIVATE_HISTORY
+else process.env.PI_RPC_PRIVATE_HISTORY = originalPrivateHistory
 assert.equal(reviewerCall.args.includes("--session-dir"), false, "missing getSessionFile keeps default routing")
 
 let cancellationSignal = ""

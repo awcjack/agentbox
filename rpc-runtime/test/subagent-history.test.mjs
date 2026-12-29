@@ -179,7 +179,7 @@ test("history rejects symlinks, unrelated cwd/ID, duplicate matches, malformed r
 });
 
 test("entry and branch depth limits reject excessive parent and child history", async (t) => {
-  assert.throws(() => internals.parentHasTask({ entries: Array(10_001).fill(result()), leafId: "result" }, taskId));
+  assert.throws(() => internals.parentTasks({ entries: Array(10_001).fill(result()), leafId: "result" }));
   const f = await fixture(t);
   const entries = Array.from({ length: 10_001 }, (_, i) => message(String(i), i ? String(i - 1) : null, { role: "user", content: "x" }));
   const header = { type: "session", version: 3, id: taskId, cwd: f.root };

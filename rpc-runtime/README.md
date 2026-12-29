@@ -197,11 +197,20 @@ Agentbox's NixOS and nix-darwin container modules enable
 `settings.piRpcApi.sandbox.enable` by default. Each RPC Pi process starts through
 Linux Bubblewrap, with a fresh mount/PID/user namespace, dropped capabilities,
 private `/tmp`, `/run`, and agent home, and a minimal `/dev`. The selected
-profile's canonical `cwd` and `sessionDir` and a private conversation output
-directory at `/mnt/data` are bound read-write. Required system
-and managed runtime files are read-only; sibling projects and sibling session
-folders are absent. File tools, extensions, language servers, shell commands,
-and delegated children inherit this boundary. Selecting a subfolder narrows the
+profile's canonical `cwd`, a single native JSONL file, a per-conversation task
+directory and private output at `/mnt/data` are bound read-write. The supervisor
+prepares the native file before launch, even for an empty conversation. It never
+mounts the profile's whole `sessionDir`. Each sandbox sees the file at its normal
+path and the task directory at `sessionDir/.tasks`; on the host, back up the
+hidden `sessionDir/.families/<native-id>/` directories with the parent histories.
+Required system and managed runtime files are read-only. File tools, extensions,
+language servers, shell commands and delegated children inherit the same boundary.
+
+Different main sessions in one project have independent histories, not separate
+working trees. They can still affect one another through project files (including
+`AGENTS.md`), Git, shared defaults, explicit mounts and external services. The
+supervisor and authorized API clients retain profile-wide history access. This
+does not isolate standalone CLI processes. Selecting a subfolder narrows the
 project mount to that folder. Symlinked cwd/session paths are rejected rather
 than silently granting their targets. Profile roots must be distinct from their
 session storage and cannot be broad/reserved roots such as `/` or `/workspace`.
@@ -595,12 +604,14 @@ current-branch task progress are readable. Responses contain the parent
 `nativeSessionId`, child `taskId`, `leafId`, and `messages` entries with
 `entryId`, `parentId`, and the original Pi `message`.
 
-History must be a unique, bounded regular JSONL file in the parent's primary
-profile session directory, with matching task ID and cwd. Symlinks, caller paths
-and unrelated histories are rejected. Incomplete trailing records are ignored
-while children append messages. Updated workflow children inherit the persisted
-parent's session directory; older children saved elsewhere may be unavailable.
-This viewer does not add child sessions to the supervisor's writable session list.
+History must be a unique, bounded regular JSONL file in the parent's task
+directory, with matching task ID and cwd. Symlinks, caller paths and unrelated
+histories are rejected. Incomplete trailing records are ignored while children
+append messages. On first sandboxed resume of a legacy flat history the supervisor
+copies eligible current-branch tasks into private storage. Fork and revert copy
+eligible tasks from the retained prefix, not writable links to the source.
+Missing, oversized or invalid historical tasks may be unavailable. Unsandboxed
+Pi retains the flat layout. The viewer does not start writable child sessions.
 
 ### Managed browser preview and control
 

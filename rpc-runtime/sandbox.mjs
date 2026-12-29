@@ -1,6 +1,6 @@
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, statfsSync, statSync } from "node:fs";
 import { rm } from "node:fs/promises";
-import { isAbsolute, normalize } from "node:path";
+import { basename, dirname, isAbsolute, join, normalize } from "node:path";
 import { nixBuildStoreMounts, privateNixEnvironment } from "./nix-builds.mjs";
 
 // This is filesystem/process isolation, not a network or credential boundary:
@@ -157,13 +157,20 @@ export function spawnWithSessionCaches(sandbox, start, base = "/var/tmp") {
   }
 }
 
+export function validateHistoryRoot(cwd, root) {
+  canonical(root, "profile.sessionDir");
+  restricted(root, "profile.sessionDir");
+  if (!statSync(root).isDirectory()) throw new Error("sandbox profile.sessionDir must be a directory");
+  if (overlaps(cwd, root)) throw new Error("sandbox cwd and sessionDir must not overlap");
+}
+
 /** Build argv only. Failure to validate or to start bwrap must never launch Pi directly.
  * cwd/sessionDir and explicit mounts must already exist and be canonical. Rejecting
  * symlinked project paths avoids granting a different tree than the runtime's cwd.
  * As with all pathname-based mounts, trusted host administrators must not rename
  * or replace these directories between validation and exec (TOCTOU).
  */
-export function buildSandboxLaunch({ executable, args, profile, sandbox, outputDir, browserRpcFd, postRpcFd, defaultsRpcFd, seedCatalog }, { nixStoreMounts = nixBuildStoreMounts, cacheMounts } = {}) {
+export function buildSandboxLaunch({ executable, args, profile, sandbox, history, outputDir, browserRpcFd, postRpcFd, defaultsRpcFd, seedCatalog }, { nixStoreMounts = nixBuildStoreMounts, cacheMounts } = {}) {
   // Never accept arbitrary descriptor ranges: fd 3 is the sole private bridge.
   if (browserRpcFd !== undefined && browserRpcFd !== 3) throw new Error("sandbox browserRpcFd must be 3");
   if (postRpcFd !== undefined && postRpcFd !== 5) throw new Error("sandbox postRpcFd must be 5");
@@ -183,12 +190,10 @@ export function buildSandboxLaunch({ executable, args, profile, sandbox, outputD
   const shell = trustedBootstrapPath(process.env.PI_RPC_SANDBOX_SHELL ?? "/bin/sh", "bootstrap shell", ["/bin/sh"]);
   const tools = trustedBootstrapPath(process.env.PI_RPC_SANDBOX_COREUTILS ?? "/bin", "bootstrap coreutils", ["/bin", "/usr/bin"]);
   const cwd = canonical(profile?.cwd, "profile.cwd");
-  const sessionDir = canonical(profile?.sessionDir, "profile.sessionDir");
-  for (const [label, path] of [["profile.cwd", cwd], ["profile.sessionDir", sessionDir]]) {
-    restricted(path, label);
-    if (!statSync(path).isDirectory()) throw new Error(`sandbox ${label} must be a directory`);
-  }
-  if (overlaps(cwd, sessionDir)) throw new Error("sandbox cwd and sessionDir must not overlap");
+  restricted(cwd, "profile.cwd");
+  if (!statSync(cwd).isDirectory()) throw new Error("sandbox profile.cwd must be a directory");
+  const sessionDir = profile.sessionDir;
+  validateHistoryRoot(cwd, sessionDir);
 
   const readOnly = sandbox.readOnlyPaths ?? [];
   const readWrite = sandbox.readWritePaths ?? [];
@@ -319,7 +324,23 @@ export function buildSandboxLaunch({ executable, args, profile, sandbox, outputD
   // This is a supervisor-owned public snapshot, NOT another host config mount.
   if (seedCatalog) launchArgs.push("--file", "7", `${seedDir}/models-store.json`);
   launchArgs.push(...managedGitConfigMount(), ...sshArgs);
-  launchArgs.push("--bind", cwd, cwd, "--bind", sessionDir, sessionDir);
+  // Never mount the profile history root. The mountpoints themselves live in
+  // private storage; Pi writes the native file in place and tasks get a separate
+  // directory, so even a task-created symlink cannot redirect the parent bind.
+  launchArgs.push("--bind", cwd, cwd, "--dir", sessionDir);
+  if (history) {
+    const file = canonical(history.file, "session file"), root = dirname(file);
+    validateHistoryRoot(cwd, root);
+    const tasks = canonical(history.tasks, "task directory"), info = statSync(file);
+    if (![sessionDir, ...(profile.extraSessionDirs ?? [])].includes(root)
+      || !/^[0-9a-f-]{36}$/i.test(history.id) || !file.endsWith(`${history.id}.jsonl`)
+      || tasks !== join(root, ".families", history.id.toLowerCase())
+      || !info.isFile() || info.nlink !== 1 || !statSync(tasks).isDirectory()
+      || extras.some(([, path]) => overlaps(root, path))) {
+      throw new Error("invalid isolated session storage");
+    }
+    launchArgs.push("--bind", file, join(sessionDir, basename(file)), "--bind", tasks, join(sessionDir, ".tasks"));
+  }
   for (const [flag, path, destination = path] of extras) launchArgs.push(flag, path, destination);
   // -p prevents BASH_ENV/ENV and imported shell functions from running before
   // this trusted bootstrap, even if configured child environment contains them.

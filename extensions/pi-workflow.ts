@@ -2,11 +2,16 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent"
 import { spawn as nodeSpawn } from "node:child_process"
 import { existsSync, promises as fs } from "node:fs"
 import { randomUUID } from "node:crypto"
-import { dirname, isAbsolute } from "node:path"
+import { dirname, isAbsolute, join } from "node:path"
 import { APPROVAL_ENV, APPROVAL_VERSION, createApprovalBroker } from "./pi-approval.ts"
 import type { ApprovalContext } from "./pi-approval.ts"
 import type { Readable, Writable } from "node:stream"
 import { isExecutionTargetReport, type ExecutionTargetReport } from "./execution-target.ts"
+
+function taskDirectory(file?: string) {
+  if (!file || !isAbsolute(file)) return undefined
+  return process.env.PI_RPC_PRIVATE_HISTORY === "1" ? join(dirname(file), ".tasks") : dirname(file)
+}
 
 const TODO_ENTRY = "pi-workflow.todos"
 const TASK_ENTRY = "pi-workflow.tasks"
@@ -999,7 +1004,7 @@ export function createPiWorkflowExtension(dependencies: PiWorkflowDependencies =
           // Ephemeral sessions (and older contexts without this API) keep Pi's defaults.
           const sessionFile = ctx.sessionManager.getSessionFile?.()
           const inherited = {
-            sessionDir: typeof sessionFile === "string" && isAbsolute(sessionFile) ? dirname(sessionFile) : undefined,
+            sessionDir: taskDirectory(sessionFile),
             provider: typeof ctx.model?.provider === "string" ? ctx.model.provider : undefined,
             model: typeof ctx.model?.id === "string" ? ctx.model.id : undefined,
             thinking: typeof ctx.thinkingLevel === "string" ? ctx.thinkingLevel : undefined,
