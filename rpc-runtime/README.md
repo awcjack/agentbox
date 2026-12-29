@@ -608,7 +608,9 @@ History must be a unique, bounded regular JSONL file in the parent's task
 directory, with matching task ID and cwd. Symlinks, caller paths and unrelated
 histories are rejected. Incomplete trailing records are ignored while children
 append messages. On first sandboxed resume of a legacy flat history the supervisor
-copies eligible current-branch tasks into private storage. Fork and revert copy
+copies eligible current-branch tasks into private storage. Like Pi, it skips
+blank or malformed records after the validated session header. If the current
+branch has a missing ancestor, no legacy tasks are imported. Fork and revert copy
 eligible tasks from the retained prefix, not writable links to the source.
 Missing, oversized or invalid historical tasks may be unavailable. Unsandboxed
 Pi retains the flat layout. The viewer does not start writable child sessions.
