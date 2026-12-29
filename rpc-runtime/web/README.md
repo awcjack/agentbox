@@ -551,16 +551,20 @@ SMOKE_OUTPUT_DIR=/tmp/opencode-work/opencode node web/browser-smoke.mjs
 Pass `--responsive` to run the layout smoke and write `pi-responsive-*.png`
 for phones (320×640 and 390×844), landscape (667×375), tablet (768×1024), and
 desktop (1440×1000). It also checks split panes at 1024×600 and 1536×864.
-It exercises the session drawer and actions, long Markdown,
+It exercises the session drawer, folder creation after rotation to 640×320,
+unsent starter drafts, session actions, long Markdown,
 file downloads, the Browser panel, landscape approval, and draft preservation
 while resizing. Use `node web/browser-smoke.mjs --serve` for manual verification
 without Playwright; open `http://127.0.0.1:4173` (or set `PORT`) and use the
 fixture-only token `smoke-token`. Neither mode connects to a real Pi session.
 
+Pass `--recovery` to check offline recovery, cancelled login retries, cross-tab
+logout during a remembered login, and removal of legacy Recents titles.
 Set `FOLDERS_TABS_ONLY=1` for session folders, heading creation, sidebar archive,
-tabs and catalog refresh on desktop/mobile.
+pinning, permanent deletion, tabs and catalog refresh on desktop/mobile.
 Set `SETTINGS_ONLY=1` for the desktop/mobile Settings regression path (including
-subagent cap/status/reset, validation, notifications, draft preservation, idle and
+project MCP visibility, browser idle timeout, subagent cap/status/reset,
+validation, notifications, draft preservation, idle and
 native-replacement guards, and unsupported-command handling).
 
 The output directory must already exist. Chromium needs its usual OS libraries

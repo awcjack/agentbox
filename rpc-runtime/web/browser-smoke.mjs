@@ -18,7 +18,8 @@ const models = [
   { provider: "fixture", id: "pi-reasoning", name: "Pi Reasoning", input: ["text", "image"] },
 ];
 const sessions = new Map(), saved = new Map(), archived = new Set(), calls = [], serverErrors = [];
-const serverFolders = new Map();
+const serverFolders = new Map(), activity = new Map();
+let idleTimeoutMs = null, hiddenServers = [];
 const downloadBytes = Buffer.from([0x00, 0xff, 0x7f, 0x0a, 0x22, 0x80, 0x41]);
 const downloadPath = "/workspace/project/artifacts/smoke result.bin";
 const availableThinking = (session) => session.model?.id === "pi-reasoning" ? ["off", "minimal", "low", "medium", "high", "xhigh", "max"] : ["off"];
@@ -107,7 +108,35 @@ const server = createServer(async (request, response) => {
       if (!body.importOnly || !serverFolders.has(body.id)) serverFolders.set(body.id, body.folder);
       return json(response, 200, { id: body.id, folder: serverFolders.get(body.id) });
     }
-    if (url.pathname === "/v1/history") return json(response, 200, { sessions: [...saved.values()].filter((session) => url.searchParams.get("includeArchived") === "true" || !archived.has(session.nativeSessionId)).map((session) => ({ id: session.nativeSessionId, name: session.name, profile: "default", cwd: "/workspace/project", modifiedAt: session.modifiedAt, archived: archived.has(session.nativeSessionId) })) });
+    if (url.pathname === "/v1/browser/settings") {
+      if (request.method === "PUT") idleTimeoutMs = body.idleTimeoutMs;
+      return json(response, 200, { idleTimeoutMs, managedIdleTimeoutMs: 300000, canWrite: true });
+    }
+    if (url.pathname === "/v1/project-mcp") {
+      if (request.method === "PUT") hiddenServers = body.hidden;
+      return json(response, 200, { servers: ["fixture-docs", "fixture-search"], hidden: hiddenServers });
+    }
+    const mark = /^\/v1\/history\/([^/]+)\/(open|pin)$/.exec(url.pathname);
+    if (mark && request.method === "POST") {
+      const [, id, action] = mark;
+      if (!saved.has(id)) return json(response, 404, { error: { code: "session_not_found", message: "Session not found" } });
+      const value = activity.get(id) || { pinned: false, lastOpenedAt: null };
+      if (action === "pin") value.pinned = body.pinned;
+      else value.lastOpenedAt = new Date().toISOString();
+      activity.set(id, value);
+      return json(response, 200, value);
+    }
+    if (url.pathname === "/v1/history" || url.pathname === "/v1/sync") {
+      // The fixture always supplies a complete checkpoint, including archived rows.
+      const sync = url.pathname === "/v1/sync";
+      const rows = [...saved.values()].filter(({ nativeSessionId }) => sync || url.searchParams.get("includeArchived") === "true" || !archived.has(nativeSessionId));
+      return json(response, 200, {
+        ...(sync ? { reset: true, cursor: randomUUID(), deleted: [] } : {}),
+        sessions: rows.map(({ nativeSessionId: id, name, modifiedAt }) => ({
+          id, name, profile: "default", cwd: "/workspace/project", modifiedAt, archived: archived.has(id), pinned: false, ...activity.get(id),
+        })),
+      });
+    }
     if (url.pathname === "/v1/sessions") {
       if (request.method === "GET") return json(response, 200, { sessions: [...sessions.values()].map(meta) });
       calls.push({ method: "POST", path: url.pathname, body });
@@ -117,6 +146,14 @@ const server = createServer(async (request, response) => {
       sessions.set(session.id, session); saved.set(session.nativeSessionId, session);
       if (body.folder !== undefined) serverFolders.set(session.nativeSessionId, normalizeFolder(body.folder));
       return json(response, 201, { session: meta(session) });
+    }
+    const purge = /^\/v1\/history\/([^/]+)\/permanent$/.exec(url.pathname);
+    if (purge && request.method === "DELETE") {
+      const id = purge[1];
+      assert.equal(request.headers["x-pi-session-id"], id);
+      assert.ok(archived.has(id) && !activity.get(id)?.pinned);
+      saved.delete(id); archived.delete(id); activity.delete(id); serverFolders.delete(id);
+      response.writeHead(204); response.end(); return;
     }
     const historical = /^\/v1\/history\/([^/]+)$/.exec(url.pathname);
     if (historical && request.method === "DELETE") {
@@ -840,6 +877,9 @@ try {
   else if (recoveryOnly) await recoverySmoke();
   else if (responsiveOnly) await responsiveSmoke();
   else for (const [label, viewport] of [["desktop", { width: 1440, height: 1000 }], ["mobile", { width: 390, height: 844 }]]) {
+    // Each viewport starts with a clean runtime as well as a clean browser.
+    sessions.clear(); saved.clear(); archived.clear(); serverFolders.clear(); activity.clear(); calls.length = 0;
+    idleTimeoutMs = null; hiddenServers = [];
     const context = await browser.newContext({ viewport, isMobile: label === "mobile", hasTouch: label === "mobile", deviceScaleFactor: 1 });
     const page = await context.newPage(); page.setDefaultTimeout(12_000);
     const errors = [];
@@ -848,7 +888,19 @@ try {
       page.on("console", (message) => { if (message.type() === "error" && !/Failed to load resource/.test(message.text())) errors.push(message.text()); });
     };
     watch(page);
-    const openSidebar = async () => { if (label === "mobile") await page.locator("#open-drawer").click(); };
+    const mobile = label === "mobile";
+    const openSidebar = async () => { if (mobile && !await page.locator("#sidebar").isVisible()) await page.locator("#open-drawer").click(); };
+    const projects = page.locator("#sessions > .session-project");
+    const projectRow = name => projects.locator(".session-item").filter({ hasText: name });
+    const selectTab = async (name) => {
+      if (mobile) await page.locator("#open-tabs").click();
+      await page.locator(mobile ? ".mobile-tab-select" : ".session-tab-select").filter({ hasText: name }).click();
+    };
+    const closeTab = async (name) => {
+      if (mobile) await page.locator("#open-tabs").click();
+      await page.getByRole("button", { name: `Close tab: ${name}`, exact: true }).click();
+      if (await page.locator("#close-tabs").isVisible()) await page.locator("#close-tabs").click();
+    };
     const clickAction = async (id) => {
       const toggle = page.locator("#actions-toggle");
       if (await toggle.isVisible() && await toggle.getAttribute("aria-expanded") === "false") await toggle.click();
@@ -871,6 +923,26 @@ try {
       await page.goto(origin); await login(page, "wrong-token");
       assert.equal(await page.locator("#token").inputValue(), "");
       await login(page); await noOverflow(page);
+      if (process.env.SETTINGS_ONLY === "1") {
+        // Both project and server preferences work before starting any session.
+        await openSidebar(); await projects.locator(".project-mcp-button").click();
+        const servers = page.locator("#project-mcp-servers fieldset");
+        await servers.first().getByRole("checkbox").check();
+        await servers.last().locator("textarea").fill("lookup\nlookup");
+        await page.locator("#save-project-mcp").click();
+        await page.locator("#project-mcp-status").filter({ hasText: "Saved" }).waitFor();
+        assert.deepEqual(hiddenServers, [{ server: "fixture-docs", tools: null }, { server: "fixture-search", tools: ["lookup"] }]);
+        await page.locator("#close-project-mcp").click();
+        await page.locator("#settings").click();
+        await page.locator("#browser-idle-mode").selectOption("custom");
+        const seconds = page.locator("#browser-idle-seconds"), save = page.locator("#save-browser-idle-timeout");
+        await seconds.fill("9"); assert.equal(await save.isDisabled(), true);
+        await seconds.fill("12.5"); await save.click();
+        await page.locator("#browser-idle-status").filter({ hasText: "Saved" }).waitFor();
+        assert.equal(idleTimeoutMs, 12500);
+        await page.locator("#close-settings").click();
+        assert.equal(creations(), 0);
+      }
       if (process.argv.includes("--window")) {
         await openSidebar(); await page.locator("#new-session").click();
         await page.locator("#new-name").fill(`${label} context test`);
@@ -958,15 +1030,15 @@ try {
       assert.equal(creation.folder, "Work/Agentbox");
       assert.equal(creation.cwd, undefined, "project selection uses profile cwd, not an explicit cwd field");
       assert.equal(directoryBrowseCalls, 0, "new session never browses server directories");
-      await openSidebar();
-      assert.equal(await page.locator('.session-project[data-project-profile="default"]').count(), 1, "profiles appear as Projects");
+      assert.equal(await page.locator('#sessions > .session-project[data-project-profile="default"]').count(), 1, "profiles appear as Projects");
+      assert.equal(await page.locator('.archived-sessions [data-folder-path="Work/Agentbox"]').count(), 0, "pinned folders do not create empty archive groups");
       assert.equal(await page.locator("#session-tabs .session-tab-select").count(), 1);
       await until(() => calls.some((call) => call.id === session.id && call.command?.type === "get_state"), "initial state RPC arrived");
       assert.equal(calls.some((call) => call.id === session.id && call.command?.type === "get_available_models"), false, "catalog waits for initial snapshot");
       const initialTraffic = traffic(session);
       await page.locator("#prompt").fill("Draft while syncing");
       for (let click = 0; click < 3; click++) {
-        await openSidebar(); await page.locator(".session-item").filter({ hasText: session.name }).click();
+        await openSidebar(); await projectRow(session.name).click();
         await drawerClosed();
         assert.equal(await page.locator("#prompt").inputValue(), "Draft while syncing");
       }
@@ -983,7 +1055,7 @@ try {
       if (process.env.FOLDERS_TABS_ONLY === "1") {
         await page.locator("#prompt").fill("First session draft");
         await openSidebar();
-        assert.equal(await page.locator(".section-actions").evaluate((root) => [...root.querySelectorAll("button")].map((button) => button.id)), ["new-folder-button", "refresh-sessions"], "New folder sits before Refresh");
+        assert.deepEqual(await page.locator(".section-actions").evaluate((root) => [...root.querySelectorAll("button")].map((button) => button.id)), ["new-folder-button", "refresh-sessions"], "New folder sits before Refresh");
         await page.locator("#new-folder-button").click();
         await page.locator("#folder-name").fill("Inbox/Empty");
         await page.locator("#create-folder").click();
@@ -1012,10 +1084,11 @@ try {
         assert.equal(await page.locator('summary[data-folder-key="main:default:/Work"]').locator("..").getAttribute("open"), "");
         await page.locator("#prompt").fill("Second session draft");
         assert.equal(await page.locator("#session-tabs .session-tab-select").count(), 2);
-        await page.locator("#session-tabs .session-tab-select").first().click();
+        await selectTab(session.name);
         assert.equal(await page.locator("#prompt").inputValue(), "First session draft");
         await until(() => page.locator("#session-status").textContent().then((text) => text === "READY"), "first tab ready again");
-        await page.locator("#session-tabs .session-tab-select").first().press("ArrowRight");
+        if (mobile) await selectTab(second.name);
+        else await page.locator("#session-tabs .session-tab-select").first().press("ArrowRight");
         assert.equal(await page.locator("#prompt").inputValue(), "Second session draft");
         await until(() => page.locator("#session-status").textContent().then((text) => text === "READY"), "second tab ready again");
         second.catalog = [...models, { provider: "fixture", id: "latest", name: "Latest catalog model" }];
@@ -1028,17 +1101,17 @@ try {
         await noOverflow(page);
         await page.screenshot({ path: join(output, `pi-session-tabs-${label}.png`) });
         const before = creations();
-        await page.getByRole("button", { name: `Close tab: ${second.name}`, exact: true }).click();
+        await closeTab(second.name);
         assert.ok(sessions.has(second.id), "closing tab leaves Pi running");
         assert.equal(await page.locator("#prompt").inputValue(), "First session draft");
-        await openSidebar(); await page.locator(".session-item").filter({ hasText: second.name }).click();
+        await openSidebar(); await projectRow(second.name).click();
         await drawerClosed();
         assert.equal(await page.locator("#prompt").inputValue(), "Second session draft");
         assert.equal(creations(), before, "reopening a tab reuses its session");
         assert.equal(calls.some((call) => call.id === second.id && call.method === "DELETE"), false);
         await openSidebar();
         assert.equal(await page.getByRole("button", { name: /Move to folder:/ }).count(), 0);
-        const archiveFirst = page.getByRole("button", { name: `Archive session: ${session.name}`, exact: true });
+        const archiveFirst = projects.getByRole("button", { name: `Archive session: ${session.name}`, exact: true });
         await archiveFirst.focus(); await archiveFirst.click();
         await page.locator("#cancel-end").click();
         assert.ok(sessions.has(session.id), "cancel keeps the target alive");
@@ -1055,9 +1128,25 @@ try {
         await page.locator("#confirm-end").click();
         await until(() => archived.has(savedOnly.nativeSessionId), "saved history archived directly");
         assert.equal(creations(), beforeHistoryArchive, "archiving saved history never creates a process");
+        await openSidebar(); await page.locator(".archived-sessions > summary").click();
+        const savedRow = page.locator(".archived-sessions .session-row").filter({ hasText: savedOnly.name });
+        const togglePin = async (name) => {
+          const pin = savedRow.getByRole("button", { name });
+          await pin.focus(); await pin.click();
+        };
+        await togglePin(/^Pin session/);
+        const purge = savedRow.getByRole("button", { name: /^Delete permanently/ });
+        await until(() => purge.isDisabled(), "pinned archive is protected");
+        await togglePin(/^Unpin session/);
+        await until(() => purge.isEnabled(), "unpinned archive can be deleted");
+        await purge.focus(); await purge.click(); await page.locator("#cancel-end").click();
+        assert.ok(saved.has(savedOnly.nativeSessionId), "cancelling purge preserves history");
+        await openSidebar(); await purge.focus(); await purge.click(); await page.locator("#confirm-end").click();
+        await until(() => !saved.has(savedOnly.nativeSessionId), "confirmed purge removes saved history");
+        await savedRow.waitFor({ state: "detached" });
         assert.equal(directoryBrowseCalls, 0);
-        await page.getByRole("button", { name: `Close tab: ${second.name}`, exact: true }).click();
-        assert.equal(await page.locator("#session-tabs").isVisible(), false);
+        await closeTab(second.name);
+        assert.equal(await page.locator("#session-tabs .session-tab").count(), 0);
         assert.equal(await page.locator("#prompt").inputValue(), "");
         assert.deepEqual(errors, [], "no JS or CSP errors");
         console.log(`${label}: PASS session folder picker, collapsed-folder +, no directory browsing, sidebar archive/cancel/history, tabs/drafts/catalogs, overflow`);
@@ -1075,20 +1164,23 @@ try {
       await workFolder.locator(":scope > summary").press("Enter");
       assert.notEqual(await workFolder.getAttribute("open"), null);
       if (label === "desktop") {
-        const row = () => page.locator(".session-item").filter({ hasText: session.name });
+        const row = () => projectRow(session.name);
         await row().dragTo(workFolder.locator(":scope > summary"));
         await until(() => serverFolders.get(session.nativeSessionId) === "Work", "drag moves into parent folder");
         await page.waitForTimeout(100);
-        await row().dragTo(page.locator('.session-folder[data-folder-path=""] > summary').first());
+        await row().dragTo(projects.locator('.session-folder[data-folder-path=""] > summary'));
         await until(() => serverFolders.get(session.nativeSessionId) === "", "drop into Ungrouped persists removal");
         await until(() => page.locator('.session-folder[data-folder-path=""] .session-item').filter({ hasText: session.name }).count().then((count) => count === 1), "session appears under Ungrouped");
         serverFolders.set(session.nativeSessionId, "Work/Agentbox");
         await page.locator("#refresh-sessions").click();
         await until(() => page.locator('.session-folder[data-folder-path="Work/Agentbox"] .session-item').count().then((count) => count === 1), "restore nested folder");
       }
-      const otherDevice = await browser.newContext();
+      const legacyContext = () => browser.newContext({ storageState: { cookies: [], origins: [{ origin, localStorage: [
+        { name: "agentbox.pi.clear-folder-structure.v1", value: "done" },
+        { name: "agentbox.pi.session-folders.v1", value: JSON.stringify([[JSON.stringify(["default", session.nativeSessionId]), "Stale/local"]]) },
+      ] }] } });
+      const otherDevice = await legacyContext();
       try {
-        await otherDevice.addInitScript(({ id }) => localStorage.setItem("agentbox.pi.session-folders.v1", JSON.stringify([[JSON.stringify(["default", id]), "Stale/local"]])), { id: session.nativeSessionId });
         const otherPage = await otherDevice.newPage();
         await otherPage.goto(origin); await login(otherPage);
         await until(() => otherPage.locator(".session-folder .session-folder .session-item").filter({ hasText: session.name }).count().then((count) => count === 1), "fresh browser loads server folders");
@@ -1097,7 +1189,7 @@ try {
       if (label === "desktop") {
         await page.locator('.session-folder[data-folder-path="Work"] > summary').click();
         await page.locator("#sidebar-resizer").press("Home");
-        const row = page.locator(".session-item").filter({ hasText: session.name });
+        const row = page.locator(".recents-list .session-item").filter({ hasText: session.name });
         await row.hover();
         assert.equal(await page.locator("#session-preview").isVisible(), true);
         assert.ok((await page.locator("#session-preview").textContent()).includes(session.name));
@@ -1106,13 +1198,14 @@ try {
       }
       const originalName = session.name;
       page.once("dialog", (dialog) => dialog.accept(`${originalName} renamed`));
-      await page.getByRole("button", { name: `Rename session: ${originalName}`, exact: true }).focus();
-      await page.getByRole("button", { name: `Rename session: ${originalName}`, exact: true }).click();
+      const rename = name => projects.getByRole("button", { name: `Rename session: ${name}`, exact: true });
+      await rename(originalName).focus();
+      await rename(originalName).click();
       await until(() => session.name === `${originalName} renamed`, "native rename received");
-      await until(() => page.getByRole("button", { name: `Rename session: ${session.name}`, exact: true }).isEnabled(), "rename finished");
+      await until(() => rename(session.name).isEnabled(), "rename finished");
       page.once("dialog", (dialog) => dialog.accept(originalName));
-      await page.getByRole("button", { name: `Rename session: ${session.name}`, exact: true }).focus();
-      await page.getByRole("button", { name: `Rename session: ${session.name}`, exact: true }).click();
+      await rename(session.name).focus();
+      await rename(session.name).click();
       await until(() => session.name === originalName, "original name restored");
       await openSidebar();
       assert.equal(await page.locator('.session-folder[data-folder-path=""] > summary .folder-delete').count(), 0, "Ungrouped has no delete control");
@@ -1123,32 +1216,32 @@ try {
       await page.locator("#cancel-delete-folder").click();
       assert.equal(await page.locator("#delete-folder-dialog").isVisible(), false);
       assert.equal(serverFolders.get(session.nativeSessionId), "Work/Agentbox", "cancel keeps nested assignment");
+      await openSidebar();
       await page.getByRole("button", { name: "Delete folder Work", exact: true }).click();
       await page.locator("#confirm-delete-folder").click();
       await until(() => serverFolders.get(session.nativeSessionId) === "", "delete folder ungroups nested assignment");
       await until(() => page.locator('.session-folder[data-folder-path]:not([data-folder-path=""])').count().then((count) => count === 0), "deleted folder leaves the tree");
       assert.equal(await page.locator('.session-folder[data-folder-path=""] .session-item').filter({ hasText: session.name }).count(), 1);
-      assert.equal(await page.evaluate(() => localStorage.getItem("agentbox.pi.pinned-folders.v1")), JSON.stringify([]), "delete clears matching pinned labels");
+      assert.equal(await page.evaluate(() => localStorage.getItem("agentbox.pi.pinned-folders.v1")), null, "delete clears matching pinned labels");
       assert.match(await page.locator("#notice-text").textContent(), /Deleted folder Work/);
       assert.equal(await page.locator("#notice").isVisible(), true);
       serverFolders.set(session.nativeSessionId, "");
-      await page.locator("#refresh-sessions").click();
+      await openSidebar(); await page.locator("#refresh-sessions").click();
       await until(() => page.locator('.session-folder[data-folder-path]:not([data-folder-path=""])').count().then((count) => count === 0), "server folder removed");
       assert.equal(await page.locator('.session-folder[data-folder-path=""] .session-item').filter({ hasText: session.name }).count(), 1);
       assert.equal(serverFolders.get(session.nativeSessionId), "");
-      const legacyDevice = await browser.newContext();
+      const legacyDevice = await legacyContext();
       try {
-        await legacyDevice.addInitScript(({ id }) => localStorage.setItem("agentbox.pi.session-folders.v1", JSON.stringify([[JSON.stringify(["default", id]), "Stale/local"]])), { id: session.nativeSessionId });
         const legacyPage = await legacyDevice.newPage();
         await legacyPage.goto(origin); await login(legacyPage);
         await until(() => legacyPage.evaluate(() => localStorage.getItem("agentbox.pi.session-folders.v1") === "[]"), "legacy migration respects server ungrouping");
         assert.equal(serverFolders.get(session.nativeSessionId), "");
         assert.equal(await legacyPage.locator('.session-folder[data-folder-path]:not([data-folder-path=""])').count(), 0);
       } finally { await legacyDevice.close(); }
-      await page.locator(".session-item").filter({ hasText: session.name }).click();
+      await projectRow(session.name).click();
       await drawerClosed();
       // Composer sizes work on desktop and mobile without losing the draft.
-      const promptHeight = () => page.locator("#prompt").evaluate(node => node.getBoundingClientRect().height);
+      const promptHeight = () => page.locator("#prompt").evaluate(node => node.offsetHeight);
       assert.equal(await promptHeight(), 44);
       await page.locator("#expand-prompt").click();
       assert.equal(await page.locator("#expand-prompt").getAttribute("aria-expanded"), "true");
@@ -1190,6 +1283,13 @@ try {
       await clickAction("auto-mode");
       await until(() => page.locator("#auto-mode").getAttribute("aria-pressed").then((value) => value === "false"), "auto off confirmed");
       assert.deepEqual(calls.filter((call) => call.id === session.id && call.auto).map((call) => call.auto.enabled), [true, false]);
+      // Global preferences remain accessible while session changes are locked.
+      const assertSessionSettingsLocked = async () => {
+        await openSidebar(); await page.locator("#settings").click();
+        await page.locator("#settings-dialog").waitFor();
+        assert.equal(await page.locator("#conversation-settings").isVisible(), false);
+        await page.locator("#close-settings").click();
+      };
       const openSettings = async () => {
         // Deliver saved defaults metadata before opening; opening itself must not
         // dispatch a status command or wait for any authorization prompt.
@@ -1208,7 +1308,7 @@ try {
       await clickAction("fast-mode");
       await until(() => Boolean(session.releaseFast), "fast command pending");
       assert.equal(await page.locator("#fast-mode").getAttribute("aria-pressed"), "false", "no optimistic enable");
-      assert.equal(await page.locator("#settings").isDisabled(), true, "settings locked during fast command");
+      assert.equal(await page.locator("#fast-mode").isDisabled(), true, "no concurrent fast command");
       session.holdFast = false; session.releaseFast();
       await until(() => page.locator("#settings").isEnabled(), "fast command settled");
       await until(() => page.locator("#fast-mode").getAttribute("aria-pressed").then((value) => value === "true"), "metadata confirms fast on");
@@ -1219,7 +1319,7 @@ try {
       await until(() => page.locator("#fast-mode").isEnabled(), "B fast ready without Settings");
       assert.equal(await page.locator("#fast-mode").getAttribute("aria-pressed"), "false", "A on does not enable B");
       await openSidebar();
-      await page.locator(".session-item").filter({ hasText: session.name }).click();
+      await projectRow(session.name).click();
       await until(() => page.locator("#session-title").textContent().then((text) => text === session.name), "A selected");
       await until(() => page.locator("#fast-mode").isEnabled(), "A restored");
       assert.equal(await page.locator("#fast-mode").getAttribute("aria-pressed"), "true", "returning to A retains on");
@@ -1271,7 +1371,7 @@ try {
       assert.equal(await page.locator("#model option").count(), 2);
       await page.locator("#hide-profile-section").uncheck();
       await page.locator("#close-settings").click();
-      assert.equal(await page.locator(".brand-mark").evaluate((node) => node.getBoundingClientRect().width), 28);
+      assert.equal(await page.locator(".brand-mark").evaluate(node => node.offsetWidth), 24);
       const originalModel = structuredClone(session.model), originalAuto = structuredClone(session.autoMode);
       await page.locator("#prompt").fill("Keep my settings draft");
       await page.locator("#image-files").setInputFiles({ name: "settings-draft.png", mimeType: "image/png", buffer: Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jJ1sAAAAASUVORK5CYII=", "base64") });
@@ -1283,9 +1383,9 @@ try {
       session.holdDefaults = true;
       await page.locator("#save-defaults").click();
       await until(() => session.releaseDefaults, "defaults prompt in flight");
-      for (const id of ["settings", "model", "auto-mode", "fast-mode", "send"]) assert.equal(await page.locator(`#${id}`).isDisabled(), true, `${id} is locked while saving defaults`);
+      for (const id of ["model", "auto-mode", "fast-mode", "send"]) assert.equal(await page.locator(`#${id}`).isDisabled(), true, `${id} is locked while saving defaults`);
       const defaultsSent = calls.filter((call) => call.command?.message?.startsWith("/agentbox-defaults")).length;
-      await page.locator("#settings").evaluate((button) => button.click());
+      await assertSessionSettingsLocked();
       assert.equal(calls.filter((call) => call.command?.message?.startsWith("/agentbox-defaults")).length, defaultsSent);
       session.holdDefaults = false; session.releaseDefaults();
       await until(() => session.defaultModel, "default model saved");
@@ -1300,7 +1400,7 @@ try {
       await page.locator("#save-defaults").click();
       await page.locator(".approval").waitFor();
       assert.equal(await page.locator("#settings-dialog").isVisible(), false, "modal does not obscure confirmation");
-      assert.equal(await page.locator("#settings").isDisabled(), true, "cannot launch concurrent settings with pending UI");
+      await assertSessionSettingsLocked();
       await page.locator(".approval button", { hasText: "Decline" }).click();
       await until(() => session.pendingUi.length === 0, "auto declined");
       assert.equal(session.defaultAuto, false);
@@ -1338,7 +1438,8 @@ try {
       session.holdSubagents = true;
       await page.locator("#save-subagent-cap").click();
       await until(() => session.releaseSubagents, "subagent setting in flight");
-      for (const id of ["settings", "model", "auto-mode", "fast-mode", "send"]) assert.equal(await page.locator(`#${id}`).isDisabled(), true);
+      for (const id of ["model", "auto-mode", "fast-mode", "send"]) assert.equal(await page.locator(`#${id}`).isDisabled(), true);
+      await assertSessionSettingsLocked();
       session.holdSubagents = false; session.releaseSubagents();
       await until(() => page.locator("#notice-text").textContent().then((text) => text.includes("Subagent concurrency: 2")), "cap result notification");
       await openSettings();
@@ -1376,7 +1477,8 @@ try {
         await openSettings();
         session.nativeSessionId = randomUUID();
         emit(session, { type: "supervisor", event: "conversation_changed", nativeSessionId: session.nativeSessionId });
-        await until(() => page.locator("#settings-dialog").isVisible().then((visible) => !visible), "native replacement closes settings");
+        await page.locator("#conversation-settings").waitFor({ state: "hidden" });
+        await page.locator("#close-settings").click();
         const beforeStale = subagentCalls().length;
         await page.locator("#reset-subagent-cap").evaluate((button) => button.dispatchEvent(new MouseEvent("click")));
         assert.equal(subagentCalls().length, beforeStale, "stale modal cannot target replacement branch");
@@ -1402,7 +1504,7 @@ try {
         const beforeFailure = calls.filter((call) => call.id === session.id && call.command?.type === "prompt").length;
         await page.locator("#save-defaults").click();
         await until(() => page.locator("#notice-text").textContent().then((text) => text.includes("Defaults prompt forbidden")), "permission error visible");
-        assert.equal(await page.locator("#settings").isDisabled(), true);
+        await assertSessionSettingsLocked();
         await page.waitForTimeout(300);
         assert.equal(calls.filter((call) => call.id === session.id && call.command?.type === "prompt").length, beforeFailure + 1, "failed settings is not retried");
         await noOverflow(page);
@@ -1594,7 +1696,7 @@ try {
       const healthyTraffic = traffic(session), healthyStream = [...session.clients][0];
       await page.locator("#prompt").fill("Keep this selected-session draft");
       for (let click = 0; click < 3; click++) {
-        await openSidebar(); await page.locator(".session-item").filter({ hasText: session.name }).click();
+        await openSidebar(); await projectRow(session.name).click();
         await drawerClosed();
         assert.equal(await page.locator("#model").inputValue(), JSON.stringify(["fixture", "pi-reasoning"]), "same-session click preserves model");
         assert.equal(await page.locator("#prompt").inputValue(), "Keep this selected-session draft");
@@ -1605,7 +1707,8 @@ try {
       assert.deepEqual([...session.clients], [healthyStream], "same-session clicks keep the original stream open");
 
       session.catalog = [...models, { provider: "new-provider", id: "new-model", name: "New catalog model" }];
-      session.messages.push({ role: "user", content: [{ type: "text", text: "Snapshot-only fixture message" }], timestamp: ++tick });
+      // Replace the preview-only fixtures so streaming checks start with no completed responses.
+      session.messages = [{ role: "user", content: [{ type: "text", text: "Snapshot-only fixture message" }], timestamp: ++tick }];
       await openSidebar(); await page.locator("#refresh-sessions").click();
       await until(() => page.locator("#messages").textContent().then((text) => text.includes("Snapshot-only fixture message")), "healthy Refresh fetches new snapshot without an SSE event");
       await page.waitForTimeout(250);
@@ -1637,7 +1740,7 @@ try {
       update(session, { type: "text_delta", contentIndex: 0, delta: "Inspecting " });
       await until(() => page.locator("#messages").textContent().then((text) => text.includes("Inspecting")), "first streaming delta");
       const streamingArticle = await page.locator("#messages .assistant").last().elementHandle();
-      const userArticle = await page.locator("#messages .user").first().elementHandle();
+      const userArticle = await page.locator("#messages .user").last().elementHandle();
       // A snapshot during a stream contains no partial; later deltas must still render.
       await until(() => calls.some((call) => call.id === session.id && call.command?.type === "get_messages"), "message snapshot");
       update(session, { type: "text_delta", contentIndex: 0, delta: "the repository." });
@@ -1683,7 +1786,7 @@ try {
       const observer = await context.newPage(); watch(observer);
       await observer.goto(origin); await login(observer);
       if (label === "mobile") await observer.locator("#open-drawer").click();
-      await observer.locator(".session-item").filter({ hasText: session.name }).click();
+      await observer.locator("#sessions > .session-project .session-item").filter({ hasText: session.name }).click();
       await observer.locator(".approval").waitFor();
       await clickAction("auto-mode");
       await until(() => observer.locator("#auto-mode").getAttribute("aria-pressed").then((value) => value === "true"), "auto mode synchronized across tabs");
@@ -1774,6 +1877,8 @@ try {
 
       const promptsBeforeArchive = calls.filter((call) => call.id === session.id && call.command?.type === "prompt").length;
       await page.locator("#prompt").fill("/archive"); await page.locator("#prompt").press("Enter");
+      assert.equal(await page.locator("#prompt").inputValue(), "/archive ", "first Enter accepts the suggestion");
+      await page.locator("#prompt").press("Enter");
       await until(() => page.locator("#end-dialog").evaluate((dialog) => dialog.open), "/archive opens end dialog");
       assert.equal(await page.locator("#prompt").inputValue(), "", "/archive consumes the draft");
       assert.equal(calls.filter((call) => call.id === session.id && call.command?.type === "prompt").length, promptsBeforeArchive, "/archive does not prompt Pi");
@@ -1785,7 +1890,7 @@ try {
       await until(() => !sessions.has(session.id), "DELETE frees runtime session");
       await until(() => page.locator("#session-title").textContent().then((text) => text === "Pi coding workspace"), "ended selection cleared");
       await openSidebar();
-      const historical = page.locator(".session-item").filter({ hasText: session.name });
+      const historical = page.locator(".archived-sessions .session-item").filter({ hasText: session.name });
       await page.locator("#refresh-sessions").click();
       await new Promise((resolve) => setTimeout(resolve, 1700));
       assert.equal(await page.locator("#sessions > .session-folder .session-item").filter({ hasText: session.name }).count(), 0, "ended session stays out of ordinary history");
@@ -1793,7 +1898,7 @@ try {
       await historical.waitFor();
       assert.ok(saved.has(session.nativeSessionId), "ending does not delete saved history");
       await page.locator("#logout").click();
-      await page.locator("#token").fill("smoke-token"); await page.locator("#login-submit").click();
+      await login(page);
       await openSidebar();
       await page.locator(".archived-sessions > summary").click();
       await historical.waitFor();
@@ -1828,13 +1933,13 @@ try {
       await page.locator("#prompt").fill("delayed acceptance"); await page.locator("#prompt").press("Enter");
       await until(() => Boolean(resumed.releasePrompt), "delayed write arrived");
       await openSidebar(); await page.locator("#new-session").click();
-      await page.waitForFunction(() => Boolean(document.getElementById("new-folder").value));
+      assert.equal(await page.locator("#new-folder").inputValue(), "", "the deleted folder stays unassigned");
       await page.locator("#new-name").fill(`${label} other session`); await page.locator("#create-session").click();
       await until(() => page.locator("#session-title").textContent().then((text) => text === `${label} other session`), "other session selected");
       await page.locator("#prompt").fill("Keep this other draft");
       assert.equal(await page.locator("#auto-mode").getAttribute("aria-pressed"), "false", "another session starts with auto off");
       await openSidebar();
-      const backgroundRow = page.locator(".session-item").filter({ hasText: resumed.name });
+      const backgroundRow = projectRow(resumed.name);
       const backgroundTab = () => page.locator("#session-tabs .session-tab").filter({ has: page.locator(".session-tab-select", { hasText: resumed.name }) });
       resumed.streaming = true;
       await until(() => backgroundRow.textContent().then((text) => text.includes("Running")), "background running status");
@@ -1864,7 +1969,7 @@ try {
       assert.ok(await page.locator("#session-tabs .session-tab-select").count() >= 2);
       const creationCount = creations(), runtimeIds = [...sessions.keys()].sort();
       const resumedSubscriptions = resumed.subscriptions, otherSubscriptions = other.subscriptions;
-      await page.locator("#session-tabs .session-tab-select").filter({ hasText: session.name }).click();
+      await selectTab(session.name);
       await drawerClosed();
       await until(() => resumed.clients.size === 1 && other.clients.size === 0, "switch subscribes to existing session and closes other stream");
       assert.equal(resumed.subscriptions, resumedSubscriptions + 1);
@@ -1873,7 +1978,7 @@ try {
       assert.equal(creations(), creationCount, "switching to a running session sends no creation/resume POST");
       assert.deepEqual([...sessions.keys()].sort(), runtimeIds, "switching does not create a duplicate runtime process");
       await until(() => page.locator("#prompt").inputValue().then((text) => text === ""), "accepted original draft cleared on return");
-      await page.locator("#session-tabs .session-tab-select").filter({ hasText: `${label} other session` }).click();
+      await selectTab(other.name);
       await drawerClosed();
       await until(() => other.clients.size === 1 && resumed.clients.size === 0, "return switches subscription and closes prior stream");
       assert.equal(other.subscriptions, otherSubscriptions + 1);
@@ -1881,10 +1986,10 @@ try {
       assert.equal(creations(), creationCount, "return sends no creation/resume POST");
       assert.deepEqual([...sessions.keys()].sort(), runtimeIds, "return does not create a duplicate runtime process");
       assert.equal(await page.locator("#prompt").inputValue(), "Keep this other draft");
-      await page.getByRole("button", { name: `Close tab: ${other.name}`, exact: true }).click();
+      await closeTab(other.name);
       assert.ok(sessions.has(other.id), "closing a tab keeps its process running");
       assert.equal(calls.some((call) => call.id === other.id && call.method === "DELETE"), false);
-      await openSidebar(); await page.locator(".session-item").filter({ hasText: other.name }).click();
+      await openSidebar(); await projectRow(other.name).click();
       await drawerClosed();
       assert.equal(await page.locator("#prompt").inputValue(), "Keep this other draft", "closing/reopening retains draft");
             // Exercise history actions separately from the original streaming/history fixtures.
@@ -1999,13 +2104,13 @@ try {
       assert.equal(await page.locator("#prompt").inputValue(), "", "fork has a fresh draft");
       assert.equal(await page.locator(".attachment img").count(), 0, "fork does not copy user attachments into the draft");
       await openSidebar();
-      assert.equal(await page.locator(".session-item.active").textContent().then((text) => text.includes(fork.name)), true);
-      await page.locator(".session-item").filter({ hasText: other.name }).filter({ hasNotText: " fork" }).click();
+      assert.equal(await projects.locator(".session-item.active").textContent().then((text) => text.includes(fork.name)), true);
+      await projectRow(other.name).filter({ hasNotText: " fork" }).click();
       await ready(); await preservedDraft();
       const replacementObserver = await context.newPage(); watch(replacementObserver);
       await replacementObserver.goto(origin); await login(replacementObserver);
       if (label === "mobile") await replacementObserver.locator("#open-drawer").click();
-      await replacementObserver.locator(".session-item").filter({ hasText: other.name }).filter({ hasNotText: " fork" }).click();
+      await replacementObserver.locator("#sessions > .session-project .session-item").filter({ hasText: other.name }).filter({ hasNotText: " fork" }).click();
       await ready(replacementObserver);
       await until(() => other.clients.size === 2, "observer subscribed");
       assert.ok((await replacementObserver.locator("#messages").textContent()).includes("Discarded old response"));
