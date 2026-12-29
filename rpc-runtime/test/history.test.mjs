@@ -50,6 +50,22 @@ test("private histories migrate only authorized tasks, never rescan flat storage
   }
 });
 
+test("legacy resume copies only tasks from an intact Pi branch, never from damaged records", async t => {
+  const { root, profile } = await fixture(t);
+  const taskId = `pi-workflow-${ID}`;
+  await writeFile(join(root, `legacy_${taskId}.jsonl`), `${header(taskId)}\n`);
+  const task = parentId => JSON.stringify({ type: "message", id: "m", parentId,
+    message: { role: "toolResult", toolName: "task", details: { results: [{ taskId }] } } });
+  const resume = async (id, body) => {
+    const file = join(root, `parent_${id}.jsonl`);
+    await writeFile(file, `${header(id)}\n${body}\n`);
+    const { tasks } = await preparePrivateHistory(profile, id, file, 4096);
+    return readdir(tasks);
+  };
+  assert.deepEqual(await resume(ID, `\0\0\n${task(null)}\n{`), [`child_${taskId}.jsonl`]);
+  assert.deepEqual(await resume(OLD_ID, `\0${task(null)}\n${task("missing")}`), []);
+});
+
 test("private histories reject symlinked task roots and reused fresh IDs", async t => {
   const { root, profile } = await fixture(t);
   const session = await preparePrivateHistory(profile, ID, undefined, 4096);
@@ -254,6 +270,19 @@ test("resume resolves exact UUIDv4/v7 IDs to canonical paths, never prefixes or 
   await writeFile(join(root, `${ID}extra.jsonl`), `${header()}\n`);
   await writeFile(join(root, `${OLD_ID}.jsonl`), `${header()}\n`);
   assert.equal(await resolveHistorySession(profile, ID), null);
+});
+
+test("resume restores metadata across malformed body lines but still requires an intact first header", async t => {
+  const { root, profile } = await fixture(t);
+  const file = join(root, `${ID}.jsonl`);
+  const model = { type: "model_change", id: "m", parentId: null, provider: "test", modelId: "selected" };
+  await writeFile(file, `${header()}\n\0\n${JSON.stringify(model)}\n{`);
+  const saved = await resolveHistorySession(profile, ID, { details: true, selection: true });
+  assert.deepEqual(saved.selection.model, { provider: "test", id: "selected" });
+  await writeFile(file, `\0\n${header()}\n`);
+  assert.equal(await resolveHistorySession(profile, ID), null);
+  await assert.rejects(preparePrivateHistory(profile, ID, file, 4096), /invalid parent history/);
+  await assert.rejects(stat(join(root, ".families", ID)), { code: "ENOENT" });
 });
 
 test("resume ignores malformed, oversized, mismatched and other-cwd first headers", async (t) => {

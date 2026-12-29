@@ -15,7 +15,7 @@ const READ_FLAGS = constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBL
 
 // Pi 0.84.2 SessionManager v3: parentId selects the branch; the last
 // serialized entry becomes the leaf on open. Never truncate the source file.
-export function conversationBranch(data) {
+export function conversationBranch(data, { skipIncomplete = false } = {}) {
   if (!data || !Array.isArray(data.entries) || !(data.leafId === null || typeof data.leafId === "string")) {
     throw new Error("invalid Pi entries snapshot");
   }
@@ -32,6 +32,9 @@ export function conversationBranch(data) {
   let id = data.leafId;
   while (id !== null) {
     const entry = byId.get(id);
+    // A skipped record can break the ancestry. Never authorize tasks from
+    // just the surviving suffix of a legacy conversation.
+    if (!entry && skipIncomplete) return [];
     if (!entry || seen.has(id)) throw new Error("broken Pi branch");
     seen.add(id);
     branch.push(entry);
@@ -102,13 +105,27 @@ async function readHeader(handle, id, cwd, allowSubdirectories = false) {
   return { info, header, lines };
 }
 
+// Match Pi's loadEntriesFromFile on resume only. Skip whole malformed
+// records, never strip NULs to turn damaged text into a task authorization.
+// The session header is validated separately and must always be intact.
+function resumeEntries(lines) {
+  const entries = [];
+  for (const line of lines) {
+    if (!line.trim()) continue;
+    let entry;
+    try { entry = JSON.parse(line); } catch { continue; }
+    if (entry) entries.push(entry);
+  }
+  return entries;
+}
+
 // Pi 1.5.2 treats a metadata-only history (e.g. revert before the first
 // prompt) like a fresh session and appends its defaults on open. Capture the
 // selected settings before launch. Normal conversations use Pi's native restore.
 function metadataSelection({ info, header, lines }) {
   if (header.version !== 3 || info.size > WINDOW_BYTES) return undefined;
   try {
-    const entries = lines.filter(line => line.trim()).map(line => JSON.parse(line));
+    const entries = resumeEntries(lines);
     if (entries.some(entry => ["message", "custom_message", "compaction", "branch_summary"].includes(entry.type))) return undefined;
     const branch = conversationBranch({ entries, leafId: entries.at(-1)?.id ?? null });
     const model = branch.findLast(entry => entry.type === "model_change");
@@ -172,8 +189,8 @@ async function removeFamily(root, id) {
 
 // Snapshot authorized children, never link them: a fork must not write through
 // to the original. Missing legacy files stay unavailable, not shared mounts.
-async function copyTasks(source, target, cwd, entries, maxBytes, moving = false) {
-  const branch = conversationBranch({ entries, leafId: entries.at(-1)?.id ?? null });
+async function copyTasks(source, target, cwd, entries, maxBytes, { moving = false, legacy = false } = {}) {
+  const branch = conversationBranch({ entries, leafId: entries.at(-1)?.id ?? null }, { skipIncomplete: legacy });
   let copied = 0;
   await visitTaskHistories(source, workflowTasks(moving ? entries : branch), maxBytes, async (id, records) => {
     if (records.partial) return;
@@ -207,7 +224,7 @@ export async function preparePrivateHistory(profile, id, resumePath, maxBytes, f
     if (!existing) {
       const temp = await mkdtemp(`${tasks}.new-`);
       try {
-        if (fork) await copyTasks(fork.source, temp, profile.cwd, fork.entries, maxBytes, fork.moving);
+        if (fork) await copyTasks(fork.source, temp, profile.cwd, fork.entries, maxBytes, { moving: fork.moving });
         else {
           // First sandboxed resume of a flat, pre-isolation session only.
           // Never consult the flat child store again after initialization.
@@ -218,10 +235,14 @@ export async function preparePrivateHistory(profile, id, resumePath, maxBytes, f
             if (info.size <= maxBytes) {
               const buffer = Buffer.alloc(info.size);
               const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
-              const lines = buffer.subarray(0, bytesRead).toString("utf8").trimEnd().split("\n");
-              const [header, ...entries] = lines.map(line => JSON.parse(line));
-              if (header.id !== id || header.cwd !== profile.cwd) throw new Error("parent changed");
-              if (header.version === 3) await copyTasks({ cwd: profile.cwd, sessionDir: root }, temp, profile.cwd, entries, maxBytes);
+              if (bytesRead !== info.size) throw new Error("parent changed");
+              const lines = buffer.toString("utf8").split("\n");
+              let header;
+              try { header = JSON.parse(lines.shift()); } catch { throw new Error("invalid parent history"); }
+              if (header?.type !== "session" || header.id !== id || header.cwd !== profile.cwd) throw new Error("parent changed");
+              if (header.version === 3) {
+                await copyTasks({ cwd: profile.cwd, sessionDir: root }, temp, profile.cwd, resumeEntries(lines), maxBytes, { legacy: true });
+              }
             }
           } finally { await handle.close(); }
         }
