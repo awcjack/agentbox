@@ -146,6 +146,29 @@ test("enabled sandbox wraps Pi and creates session storage before launch", { ski
   }
 });
 
+test("first sandboxed resume tolerates NUL padding and incomplete JSONL records without rewriting history", { skip: process.platform !== "linux" }, async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "pi-sandbox-resume-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const cwd = join(root, "project"), sessionDir = join(root, "history", "default");
+  await mkdir(cwd);
+  await mkdir(sessionDir, { recursive: true });
+  const file = join(sessionDir, `legacy_${RESUME_ID}.jsonl`);
+  const header = { type: "session", version: 3, id: RESUME_ID, cwd };
+  const entry = { type: "message", id: "one", parentId: null, message: { role: "user", content: "hello" } };
+  const original = [JSON.stringify(header), "\0".repeat(64), "  ", JSON.stringify(entry), '{"type":'].join("\n");
+  await writeFile(file, original);
+  const { baseUrl, spawns } = await fixture(t, config({
+    sandbox: { enable: true, executable: "/bin/bwrap" },
+    profiles: { default: { cwd, sessionDir } },
+  }), { realpath: sandboxRealpath });
+  const result = await request(baseUrl, "/v1/sessions", { method: "POST", body: { profile: "default", resume: RESUME_ID } });
+  assert.equal(result.response.status, 201, JSON.stringify(result.body.error));
+  assert.equal(result.body.session.nativeSessionId, RESUME_ID);
+  assert.equal(spawns.length, 1);
+  assert.equal(spawns[0].args[spawns[0].args.indexOf("--session") + 1], file);
+  assert.equal(await readFile(file, "utf8"), original);
+});
+
 test("sandbox policy failures never spawn an unconfined Pi", { skip: process.platform !== "linux" }, async (t) => {
   const root = await mkdtemp(join(tmpdir(), "pi-sandbox-reject-"));
   t.after(() => rm(root, { recursive: true, force: true }));
