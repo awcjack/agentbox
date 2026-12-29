@@ -544,6 +544,13 @@ patches, even if the Agentbox flake input itself is current.
 See [Pi upgrade verification](docs/pi-upgrade-verification.md) for build and real-RPC
 compatibility checks before deployment.
 
+In Pi RPC, **Usage** in the composer shows cumulative tokens and estimated USD
+for the main session plus its workflow children. Open it for per-model and
+per-task totals. Ask Pi to call `get_usage` for the same accounting in CLI or
+RPC; native `/session` and `get_session_stats` remain single-session reports.
+Missing child histories make totals incomplete. Estimates are not subscription
+quota or provider invoices. See [usage scope and limits](rpc-runtime/README.md#session-usage).
+
 In Pi RPC, **Ctx** beside the thinking selector shows estimated usage and lets you
 change the active model's context budget for this session. The catalog default
 is unchanged for new sessions. See [context window controls](rpc-runtime/web/README.md#context-window).

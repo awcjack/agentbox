@@ -162,7 +162,7 @@ const server = createServer(async (request, response) => {
       archived.add(historical[1]);
       response.writeHead(204); response.end(); return;
     }
-    const match = /^\/v1\/sessions\/([^/]+)(?:\/(rpc|ui|events|conversation|export|auto|downloads|browser))?$/.exec(url.pathname);
+    const match = /^\/v1\/sessions\/([^/]+)(?:\/(rpc|ui|events|conversation|export|usage|auto|downloads|browser))?$/.exec(url.pathname);
     const session = match && sessions.get(match[1]);
     if (!session) return json(response, 404, { error: { code: "session_not_found", message: "Session not found" } });
     if (match[2] === "browser") {
@@ -186,6 +186,11 @@ const server = createServer(async (request, response) => {
       if (session.holdDownload) await new Promise((resolve) => { session.releaseDownload = resolve; });
       const [filename, bytes] = previewFixtures[body.path] || ["smoke result.bin", downloadBytes];
       return json(response, 200, { nativeSessionId: session.nativeSessionId, filename, mimeType: "application/octet-stream", data: bytes.toString("base64") });
+    }
+    if (match[2] === "usage") {
+      if (request.headers["x-pi-session-id"] !== session.nativeSessionId) return json(response, 409, { error: { code: "conversation_stale" } });
+      const total = { input: 900, output: 75, cacheRead: 25, cacheWrite: 0, totalTokens: 1000, cost: 0.04 };
+      return json(response, 200, { nativeSessionId: session.nativeSessionId, main: total, total, models: [{ model: "fixture/model", ...total }], children: [], incomplete: false });
     }
     if (match[2] === "export") {
       const snapshot = conversationSnapshot(session);
@@ -950,6 +955,10 @@ try {
         await until(() => page.locator("#fast-mode").isEnabled(), "session ready");
         const session = [...sessions.values()].find((s) => s.name === `${label} context test`);
         await page.locator("#prompt").fill("Keep this draft");
+        await until(() => page.locator("#session-usage").textContent().then(text => text.includes("$0.04")), "usage summary");
+        await page.locator("#session-usage").click();
+        assert.match(await page.locator("#usage-breakdown").textContent(), /fixture\/model/);
+        await page.locator("#usage-close").click();
         const button = page.locator("#context-window");
         assert.equal(await button.isVisible(), false, "unsupported models");
         session.contextLimits = { defaultTokens: 272000, minTokens: 64000, maxTokens: 872000, usedTokens: 218000 };

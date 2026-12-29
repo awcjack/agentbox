@@ -10,6 +10,7 @@ import { accumulateChange, changesFromTool, createChangeAccumulator, formatDiffC
 import { findFilePreview, isMarkdownPath, pathBreadcrumb } from "./context-pane.mjs";
 import { archiveCommand, bangCommand, compactCommand, turnActivity, downloadCommand, commandQuery, commandSuggestions, fastModeControl } from "./commands.mjs";
 import { thinkingLevels, thinkingModelKey } from "./thinking.mjs";
+import { mountSessionUsage } from "./session-usage.mjs";
 import { mountContextWindow } from "./context-window.mjs";
 import { readAttachments, attachmentMessage, uploadAttachments, initComposerFileDrop } from "./attachments.mjs";
 import { sessionTitle } from "./session-title.mjs";
@@ -225,6 +226,7 @@ function syncBrowserPane(ctx) {
 function canDownloadFile(ctx) {
   return canWrite(ctx, "prompt") && Boolean(ctx.meta.nativeSessionId);
 }
+const renderSessionUsage = mountSessionUsage({ $, api, active, report, requestRefresh });
 const renderContextWindow = mountContextWindow({ $,
   canEdit: (ctx) => canChangeConversation(ctx, { command: "set_context_window" }) && !ctx.bash?.running,
   async save(ctx, nativeId, command) {
@@ -306,6 +308,7 @@ function updateControls() {
   $("model").hidden = shellMode;
   $("thinking-level").hidden = shellMode;
   renderContextWindow(ctx, shellMode);
+  renderSessionUsage(ctx, shellMode);
   $("prompt").placeholder = shellMode
     ? (shellDraft.excludeFromContext ? "!!command — run shell, hide output from the model" : "!command — run shell immediately")
     : messagePlaceholder();
@@ -1917,6 +1920,7 @@ function handleEvent(ctx, frame) {
 function handleSessionEvent(ctx, event) {
   const type = event.type;
   if (["auto_retry_start", "auto_retry_end", "message_start", "message_end", "agent_settled"].includes(type)) {
+    if (type === "agent_settled") ctx.usageDirty = true;
     ctx.retry = retryState(ctx.retry, event);
     scheduleRender();
   }

@@ -74,7 +74,7 @@
             <textarea id="prompt" rows="1" aria-describedby="prompt-history-hint" role="combobox" aria-autocomplete="list" aria-haspopup="listbox" aria-expanded="false" aria-controls="command-suggestions" placeholder="Ask anything, type / for commands, or ! for shell..." disabled></textarea>
           </div>
           <div class="composer-toolbar">
-            <div class="composer-options"><button type="button" id="attach" class="icon-button" aria-label="Attach files" title="Attach files or drop them on the chat (up to 5 MiB total)" disabled>+</button><input id="image-files" type="file" multiple hidden><span id="shell-badge" class="shell-badge" hidden>Shell</span><label class="sr-only" for="model">Model</label><select id="model" disabled><option>No model selected</option></select><label class="sr-only" for="thinking-level">Thinking level</label><select id="thinking-level" title="Thinking level" disabled><option>Thinking: unavailable</option></select><button type="button" id="context-window" aria-haspopup="dialog" aria-controls="window-dialog" hidden disabled>Context</button></div>
+            <div class="composer-options"><button type="button" id="attach" class="icon-button" aria-label="Attach files" title="Attach files or drop them on the chat (up to 5 MiB total)" disabled>+</button><input id="image-files" type="file" multiple hidden><span id="shell-badge" class="shell-badge" hidden>Shell</span><label class="sr-only" for="model">Model</label><select id="model" disabled><option>No model selected</option></select><label class="sr-only" for="thinking-level">Thinking level</label><select id="thinking-level" title="Thinking level" disabled><option>Thinking: unavailable</option></select><button type="button" id="context-window" aria-haspopup="dialog" aria-controls="window-dialog" hidden disabled>Context</button><button type="button" id="session-usage" aria-haspopup="dialog" aria-controls="usage-dialog" hidden>Usage</button></div>
             <div class="send-options"><button id="expand-prompt" class="icon-button" type="button" aria-label="Expand message box" title="Expand message box" aria-expanded="false" aria-controls="prompt">⤢</button><label class="sr-only" for="send-mode">While the agent is working</label><select id="send-mode" hidden><option value="steer">Steer now</option><option value="followUp">Follow up</option></select><button id="stop" class="stop-button" type="button" hidden>Stop</button><button id="send" class="send-button" type="submit" disabled>Send <span aria-hidden="true">&uarr;</span></button></div>
           </div>
         </form>
@@ -109,6 +109,20 @@
       <button id="cancel-login" type="button" class="text-button" hidden>Cancel and forget login</button>
       <span class="dialog-bottom">Same-origin connection. No SSH. Optional local remember.</span>
     </form>
+  </dialog>
+  <dialog id="usage-dialog" aria-labelledby="usage-title" aria-describedby="usage-note">
+    <div class="dialog-body">
+      <div class="dialog-heading">
+        <h2 id="usage-title">Session usage</h2>
+        <button type="button" id="usage-close" class="icon-button" aria-label="Close usage breakdown">&times;</button>
+      </div>
+      <p id="usage-note">Costs are estimates in USD, not a bill. Actual charges may differ. Check your provider’s billing records.</p>
+      <div class="dialog-heading">
+        <span role="status" id="usage-status"></span>
+        <button type="button" class="text-button" id="usage-refresh">Refresh</button>
+      </div>
+      <div id="usage-breakdown"></div>
+    </div>
   </dialog>
   <dialog id="window-dialog" aria-labelledby="window-title">
     <form id="window-form" class="dialog-body" autocomplete="off">

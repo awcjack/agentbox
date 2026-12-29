@@ -636,6 +636,15 @@ managed denials remain enforced. Conversations with no saved choice resume off.
 This is separate from Settings' global defaults for future fresh sessions.
 `/auto review` is also retained and displayed as Review, not automatic approval.
 
+### Session usage
+
+**Usage** in the composer shows combined tokens and estimated USD cost for the
+main session and its subagents. Open it for input, output, cache reads and
+writes, and a separate breakdown by model. These are cumulative counts, not
+context window occupancy or a bill. Check your provider for actual charges.
+The figures refresh when you open a session, when the agent settles, and when
+you open the breakdown or choose **Refresh**. Incomplete totals can omit usage.
+
 ### Context window
 
 **Ctx** beside Thinking shows estimated context use and the current limit for
