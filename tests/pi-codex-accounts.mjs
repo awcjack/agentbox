@@ -4,6 +4,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
+import { codexResolver, serveCodexAuth } from "../rpc-runtime/codex-auth.mjs";
 
 const root = process.argv[2];
 assert.ok(root, "usage: node tests/pi-codex-accounts.mjs <pi package directory>");
@@ -298,6 +299,53 @@ try {
   for (const handler of loaded.extensions[0].handlers.get("session_shutdown")) await handler({}, {});
   assert.ok(sockets.every((socket) => socket.readyState === 3), "shutdown closes remaining sockets");
   console.log("Native personal Codex + work alias: real loader, bundled/remote/configured catalogs, Astra, isolated auth/refresh/logout, native SSE/WebSocket, history, cache isolation/cleanup and errors passed");
+
+  // Keep the RPC runtime and its expired startup copy alive across a failed
+  // refresh, independent Pi Agent login, successful retry, rotation and logout.
+  const { AuthStorage } = await load("dist/core/auth-storage.js");
+  const dir = await mkdtemp(join(tmpdir(), "pi-login-"));
+  const path = join(dir, "auth.json");
+  const cli = AuthStorage.create(path);
+  const bridge = await serveCodexAuth(codexResolver(root, path));
+  const stale = credential("spent", 0);
+  const attempts = [];
+  globalThis.fetch = async (url, init) => {
+    assert.equal(String(url), "https://auth.openai.com/oauth/token");
+    const refresh = new URLSearchParams(init.body).get("refresh_token");
+    attempts.push(refresh);
+    if (refresh === stale.refresh) return Response.json({ error: { code: "refresh_token_reused" } }, { status: 401 });
+    assert.equal(refresh, "refresh-work");
+    return Response.json({ access_token: token("work", "rotated"), refresh_token: "next-work", expires_in: 3600 });
+  };
+  process.env.PI_AGENTBOX_RPC = "1";
+  process.env.PI_RPC_CODEX_AUTH_SOCKET = bridge.path;
+  try {
+    await cli.modify(native.id, async () => credential("current-personal"));
+    await cli.modify("codex-work", async () => stale);
+    await credentials.modify("codex-work", async () => stale);
+    const workAuth = () => models.getAuth("codex-work");
+    await assert.rejects(workAuth(), /codex-work.*login/);
+    await cli.modify("codex-work", async () => credential("work"));
+    assert.equal((await workAuth()).auth.apiKey, token("work"));
+    assert.equal((await models.getAuth(native.id)).auth.apiKey, token("current-personal"));
+    await cli.modify("codex-work", async () => credential("work", 0));
+    for (const result of await Promise.all([workAuth(), workAuth()])) {
+      assert.equal(result.auth.apiKey, token("work", "rotated"));
+    }
+    assert.equal((await cli.read("codex-work")).refresh, "next-work");
+    assert.deepEqual(await credentials.read("codex-work"), stale);
+    await cli.delete("codex-work");
+    await assert.rejects(workAuth(), /codex-work.*login/);
+    process.env.PI_RPC_CODEX_AUTH_SOCKET = join(dir, "missing.sock");
+    await assert.rejects(workAuth(), /codex-work.*login/);
+    assert.deepEqual(attempts, ["refresh-spent", "refresh-work"], "never refresh the sandbox copy as a fallback");
+    console.log("Running RPC Codex: relogin, isolated accounts, serialized rotation and logout passed");
+  } finally {
+    delete process.env.PI_AGENTBOX_RPC;
+    delete process.env.PI_RPC_CODEX_AUTH_SOCKET;
+    await bridge.close();
+    await rm(dir, { recursive: true, force: true });
+  }
 } finally {
   globalThis.fetch = originalFetch;
   globalThis.WebSocket = originalWebSocket;

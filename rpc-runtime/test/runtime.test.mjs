@@ -4,7 +4,7 @@ import { spawnSync } from "node:child_process";
 import { EventEmitter, once } from "node:events";
 import { readFileSync } from "node:fs";
 import { appendFile, chmod, copyFile, link, mkdir, mkdtemp, readFile, rename, rm, stat, symlink, utimes, writeFile } from "node:fs/promises";
-import { createServer as createSocketServer } from "node:net";
+import { createConnection, createServer as createSocketServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Duplex, PassThrough } from "node:stream";
@@ -145,6 +145,45 @@ test("enabled sandbox wraps Pi and creates session storage before launch", { ski
     const sources = args.flatMap((arg, i) => arg === "--bind" && args[i + 1].startsWith(sessionDir) ? [args[i + 1]] : []);
     assert.deepEqual(sources, [join(sessionDir, `${native}.jsonl`), join(sessionDir, ".families", native)]);
   }
+});
+
+test("sandbox Codex socket only resolves named accounts and never returns refresh data or errors", { skip: process.platform !== "linux" }, async t => {
+  const root = await mkdtemp(join(tmpdir(), "pi-codex-runtime-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const cwd = join(root, "project");
+  await mkdir(cwd);
+  const calls = [];
+  const { baseUrl, spawns, runtime } = await fixture(t, config({
+    sandbox: { enable: true, executable: "/bin/bwrap" },
+    profiles: { default: { cwd, sessionDir: join(root, "history"), env: { PI_RPC_CODEX_AUTH_SOCKET: "/ignored" } } },
+  }), {
+    realpath: sandboxRealpath,
+    async codexAuth(provider) {
+      calls.push(provider);
+      if (provider === "openai-codex") throw new Error("private details");
+      return { access: "fixture", expires: 123, refresh: "not shared" };
+    },
+  });
+  await createSession(baseUrl, { profile: "default" });
+  const [{ args, options }] = spawns;
+  assert.equal(options.env.PI_RPC_CODEX_AUTH_SOCKET, undefined);
+  const destination = "/run/pi-seed/codex.sock";
+  const i = args.indexOf(destination);
+  const path = args[i - 1];
+  assert.deepEqual(args.slice(i - 2, i + 4), ["--ro-bind", path, destination, "--setenv", "PI_RPC_CODEX_AUTH_SOCKET", destination]);
+  const request = async name => {
+    const socket = createConnection(path);
+    socket.end(name);
+    let result = "";
+    for await (const chunk of socket) result += chunk;
+    return result;
+  };
+  assert.equal(await request("other"), "");
+  assert.equal(await request("openai-codex"), "");
+  assert.deepEqual(JSON.parse(await request("codex-work")), { access: "fixture", expires: 123 });
+  assert.deepEqual(calls, ["openai-codex", "codex-work"]);
+  await runtime.close();
+  await assert.rejects(stat(path), { code: "ENOENT" });
 });
 
 test("live checkpoints survive abrupt and orderly shutdown without replaying interrupted work", { skip: process.platform !== "linux" }, async t => {
@@ -404,6 +443,7 @@ async function fixture(t, customConfig = config(), options = {}) {
     diagnostics: options.diagnostics,
     defaultsStore: options.defaultsStore,
     publicCatalog: options.publicCatalog,
+    codexAuth: options.codexAuth,
     browserSettingsPath: options.browserSettingsPath,
     projectMcpSettingsDir: options.projectMcpSettingsDir,
   });
