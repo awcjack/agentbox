@@ -394,7 +394,8 @@ in
   pi-cursor-test =
     let
       testSource = pkgs.runCommand "pi-cursor-integration-test-source" { } ''
-        mkdir -p $out/tests $out/extensions
+        mkdir -p $out/tests $out/extensions $out/rpc-runtime
+        cp ${./rpc-runtime/codex-auth.mjs} $out/rpc-runtime/codex-auth.mjs
         cp ${./tests/pi-cursor.ts} $out/tests/pi-cursor.ts
         cp ${./extensions/pi-bulk.ts} $out/extensions/pi-bulk.ts
         cp ${./extensions/execution-target.ts} $out/extensions/execution-target.ts

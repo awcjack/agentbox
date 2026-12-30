@@ -4,6 +4,30 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 
+// Cursor is an extension, not a Pi builtin. Mirror pi-cursor's exchange and
+// expiry skew without executing extension code or model discovery under lock.
+async function refreshCursor(current, signal) {
+  if (!current.refresh) throw new Error("Missing Cursor login");
+  const response = await fetch("https://api2.cursor.sh/auth/exchange_user_api_key", {
+    method: "POST", redirect: "error", signal, body: "{}",
+    headers: { Authorization: `Bearer ${current.refresh}`, "Content-Type": "application/json" },
+  });
+  if (!response.ok) throw new Error("Cursor refresh failed");
+  const { accessToken: access, refreshToken } = await response.json();
+  if (typeof access !== "string" || !access.trim() || (refreshToken !== undefined && typeof refreshToken !== "string")) {
+    throw new Error("Invalid Cursor refresh response");
+  }
+  let expires = Date.now() + 3_600_000;
+  const parts = access.split(".");
+  if (parts.length === 3) {
+    try {
+      const { exp } = JSON.parse(Buffer.from(parts[1], "base64url").toString());
+      if (Number.isFinite(exp)) expires = exp * 1000 - 300_000;
+    } catch { /* Opaque tokens use the extension's one-hour fallback. */ }
+  }
+  return { type: "oauth", access, refresh: refreshToken || current.refresh, expires };
+}
+
 // The packaged SDK, not the socket caller, defines the provider allowlist.
 // Never load project config, run third-party extensions or resolve !command keys.
 export function oauthResolver(root, authPath) {
@@ -19,6 +43,7 @@ export function oauthResolver(root, authPath) {
       if (auth.oauth) providers.set(id, auth.oauth);
     }
     providers.set("codex-work", providers.get("openai-codex"));
+    providers.set("cursor", { refresh: refreshCursor });
     return { store: AuthStorage.create(authPath), providers };
   }
   return async provider => {

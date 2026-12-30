@@ -2,6 +2,7 @@
   lib,
   stdenvNoCC,
   fetchurl,
+  nodejs_22,
 }:
 
 let
@@ -22,6 +23,11 @@ stdenvNoCC.mkDerivation (finalAttrs: {
     hash = "sha256-lSplVj8sIvOz5zsRRMRGZWDXRNZM3o1voSbZ4UW51ak=";
   };
 
+  nativeBuildInputs = [ nodejs_22 ];
+  postPatch = ''
+    node ${./patches/pi-cursor-rpc.mjs} dist/index.js dist/index.js
+    cp ${./extensions/rpc-codex-auth.ts} dist/rpc-codex-auth.ts
+  '';
   dontBuild = true;
 
   installPhase = ''
