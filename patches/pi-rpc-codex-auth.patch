@@ -1,0 +1,14 @@
+--- a/packages/ai/src/auth/resolve.ts
++++ b/packages/ai/src/auth/resolve.ts
+@@ -173 +173,10 @@ async function resolveStoredOAuth(
+-	if (expiresSoon(credential)) {
++	// Managed RPC sandboxes have a private startup copy, not the login file.
++	// Resolve at request time, never during catalog or availability checks.
++	const socket = typeof process !== "undefined" && process.env.PI_AGENTBOX_RPC === "1" && process.env.PI_RPC_CODEX_AUTH_SOCKET;
++	if (socket && (providerId === "codex-work" || providerId === "openai-codex")) {
++		const { rpcCodexCredential } = await import("./pi-rpc-codex-auth.ts");
++		credential = await rpcCodexCredential(socket, providerId, signal);
++		if (minOAuthValidityMs !== undefined && expiresSoon(credential)) {
++			throw new ModelsError("oauth", `OAuth token expires too soon for ${providerId}`);
++		}
++	} else if (expiresSoon(credential)) {

@@ -12,6 +12,7 @@ import { preparePrivateHistory, changeStoredHistory, normalizeSessionFolder, ses
 import { isDeepStrictEqual } from "node:util";
 import { browseFolders, containsFolder, selectFolder } from "./folders.mjs";
 import { spawnWithSessionCaches, buildSandboxLaunch, validateHistoryRoot, SANDBOX_OUTPUT_PATH } from "./sandbox.mjs";
+import { serveCodexAuth } from "./codex-auth.mjs";
 import { DownloadError, readWorkspaceDownload } from "./downloads.mjs";
 import { createBrowserClient } from "./browser-channel.mjs";
 import { createEvidenceStore } from "./browser-evidence.mjs";
@@ -954,6 +955,7 @@ class Session extends EventEmitter {
     delete env.PI_POST_BROKER_FD;
     delete env.PI_POST_BROKER_SOCKET;
     delete env.PI_DEFAULTS_RPC_FD;
+    delete env.PI_RPC_CODEX_AUTH_SOCKET;
     if (browserRpcFd === 3) {
       env.PI_BROWSER_RPC_FD = "3";
       if (browserIdleTimeoutMs !== null) env.PI_RPC_BROWSER_IDLE_TIMEOUT_MS = String(browserIdleTimeoutMs);
@@ -2871,8 +2873,13 @@ export function createRuntime(runtimeConfig, dependencies = {}) {
   const retentionTimer = config.retention.enable && setInterval(runRetention, config.retention.cleanupIntervalHours * 3_600_000);
   if (retentionTimer) retentionTimer.unref?.();
 
+  let codexBridge;
   async function listen() {
     if (server.listening) return server.address();
+    if (sandbox.enable && dependencies.codexAuth) {
+      codexBridge ??= await serveCodexAuth(dependencies.codexAuth);
+      sandbox.codexAuthSocket = codexBridge.path;
+    }
     await new Promise((resolve, reject) => {
       server.once("error", reject);
       server.listen(config.port, config.host, () => {
@@ -2907,6 +2914,7 @@ export function createRuntime(runtimeConfig, dependencies = {}) {
       history.close();
       for (const session of sessions.values()) session.evidence?.dispose();
       postBroker?.close();
+      await codexBridge?.close();
       clearTimeout(forceClose);
       sessions.clear();
     })();
