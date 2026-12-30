@@ -15,6 +15,7 @@ function harness(request) {
     restartedTabs, openTabs: [], records: new Map(),
     record(id) { if (!h.records.has(id)) h.records.set(id, {}); return h.records.get(id); },
     activate(meta, options) { h.current = { id: meta.id, record: h.record(meta.id), reconnect: options.reconnect }; },
+    resources: { configure(result) { h.catalog = result; } },
     profiles: ["old"], profileRoots: new Map([["old", "/old"]]),
     epoch: 1, listVersion: 0, auth: new AbortController(), sessions: [], history: [], historyCursors: new Map(),
     current: { record: { draft: { text: "unsent", images: ["image"] } } },
@@ -186,6 +187,7 @@ test("explicit refresh reads profiles then roots, preserves filter/draft, replac
   const current = h.current, draft = current.record.draft;
   await h.refreshSessions({ refreshProjects: true });
   assert.deepEqual(h.calls.slice(0, 3), ["/v1/profiles", "/v1/folders", "/v1/sessions"]);
+  assert.deepEqual(h.catalog, catalog("/v1/profiles"));
   assert.equal(filter.value, "old");
   assert.deepEqual(filter.children.map((option) => option.value), ["", "old", "new"]);
   assert.equal(h.profileRoots.get("new"), "/workspace/new");

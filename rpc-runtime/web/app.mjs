@@ -10,6 +10,7 @@ import { accumulateChange, changesFromTool, createChangeAccumulator, formatDiffC
 import { findFilePreview, isMarkdownPath, pathBreadcrumb } from "./context-pane.mjs";
 import { archiveCommand, bangCommand, compactCommand, turnActivity, downloadCommand, commandQuery, commandSuggestions, fastModeControl } from "./commands.mjs";
 import { thinkingLevels, thinkingModelKey } from "./thinking.mjs";
+import { mountResources } from "./resources.mjs";
 import { mountSessionUsage } from "./session-usage.mjs";
 import { mountContextWindow } from "./context-window.mjs";
 import { readAttachments, attachmentMessage, uploadAttachments, initComposerFileDrop } from "./attachments.mjs";
@@ -226,6 +227,9 @@ function syncBrowserPane(ctx) {
 function canDownloadFile(ctx) {
   return canWrite(ctx, "prompt") && Boolean(ctx.meta.nativeSessionId);
 }
+const resources = mountResources({ $, api, path, active, report, showNotice,
+  readOnly: () => readOnly, authSignal: () => auth.signal,
+});
 const renderSessionUsage = mountSessionUsage({ $, api, active, report, requestRefresh });
 const renderContextWindow = mountContextWindow({ $,
   canEdit: (ctx) => canChangeConversation(ctx, { command: "set_context_window" }) && !ctx.bash?.running,
@@ -244,6 +248,7 @@ const renderContextWindow = mountContextWindow({ $,
 });
 function updateControls() {
   const ctx = current;
+  resources.sync(ctx);
   $("open-file").disabled = !canDownloadFile(ctx) || Boolean(ctx?.record.downloading);
   if (previewBinding && (previewBinding.ctx !== ctx || previewBinding.nativeId !== ctx?.meta.nativeSessionId || !canDownloadFile(ctx))) closeContextPane();
   $("open-browser").disabled = !browserViewAvailable(ctx);
@@ -999,6 +1004,7 @@ async function refreshProjects(isCurrent) {
     }
     filter.value = nextProfiles.includes(selected) ? selected : "";
     profiles = nextProfiles;
+    resources.configure(result);
     profileRoots.clear();
     for (const [profile, path] of nextRoots) profileRoots.set(profile, path);
     updateControls(); renderSessions();
@@ -2523,6 +2529,7 @@ function openNew({ folder, profile, starter = "" } = {}) {
   drawer(false);
   newTargetProfile = profile || $("profile-filter").value || current?.meta.profile || (profiles.includes("default") ? "default" : profiles[0]);
   newSessionStarter = starter;
+  resources.prepareNew(newTargetProfile);
   const existing = current?.meta.profile === newTargetProfile ? sessionFolders.get(sessionFolderKey(current.meta)) || "" : "";
   const selected = folder ?? (readOnly ? "" : existing);
   $("new-folder-create").value = "";
@@ -3114,6 +3121,7 @@ function logout(message = "", { clearRemembered = true, clearNavigation = true }
   clearTimeout(sessionPoll); sessionPoll = null; endedHistory.clear();
   clearTimeout(folderPoll); folderPoll = null; folderVersion++;
   foldersLoading = false; sessionFolders.clear(); folderProfiles.clear(); movingFolders.clear(); deletingFolders.clear(); folderOpen.clear();
+  resources.configure({});
   profileRoots.clear(); folderDeleteTarget = null;
   attention.clear(); document.title = baseTitle;
   dismissedCommands = null; commandKey = ""; hideCommandSuggestions();
@@ -3215,7 +3223,7 @@ $("new-form").addEventListener("submit", (event) => {
       pinnedFolders = [...pinnedFolders, { profile: newTargetProfile, folder }];
       savePinnedFolders(preferenceStorage, pinnedFolders);
     }
-    createSession({ profile: newTargetProfile, ...(folder ? { folder } : {}), ...(name ? { name } : {}) }, newSessionStarter);
+    createSession({ profile: newTargetProfile, ...resources.newFields(), ...(folder ? { folder } : {}), ...(name ? { name } : {}) }, newSessionStarter);
   } catch (error) { $("new-error").textContent = error.message; $("new-error").hidden = false; }
 });
 $("new-folder-button").addEventListener("click", () => openFolderDialog());

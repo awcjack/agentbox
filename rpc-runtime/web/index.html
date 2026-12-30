@@ -41,6 +41,7 @@
           <span id="fast-mode-cost" class="sr-only">Opt-in priority service may incur extra cost. New parent sessions start off; spawned subagents inherit this session's mode. Not a saved default.</span>
           <span id="fast-mode-help" class="sr-only" role="status"></span>
           <button id="open-browser" class="text-button" type="button" aria-controls="context-pane" aria-expanded="false" disabled title="View the main conversation’s browser and explicitly take human control">Browser</button>
+          <button id="session-resources" class="text-button" type="button" aria-haspopup="dialog" aria-controls="resources-dialog" hidden>Resources</button>
           <button id="export-conversation" class="text-button" disabled title="Download the complete conversation tree as JSON, including tool output and embedded attachments. Reopen archived sessions first; wait for the agent to be idle.">Export JSON</button>
           <button id="end-session" class="text-button" disabled>End &amp; archive</button>
         </div>
@@ -108,6 +109,20 @@
       <button id="login-submit" class="primary-button" type="submit">Open workspace <span aria-hidden="true">&rarr;</span></button>
       <button id="cancel-login" type="button" class="text-button" hidden>Cancel and forget login</button>
       <span class="dialog-bottom">Same-origin connection. No SSH. Optional local remember.</span>
+    </form>
+  </dialog>
+  <dialog id="resources-dialog" aria-labelledby="resources-title">
+    <form id="resources-form" class="dialog-body" autocomplete="off">
+      <div class="dialog-heading"><span class="dialog-eyebrow">THIS SESSION</span><button type="button" id="resources-close" class="icon-button" aria-label="Close session resources">&times;</button></div>
+      <h2 id="resources-title">Session resources</h2>
+      <p id="resources-status" role="status"></p>
+      <p id="resources-stats"></p>
+      <p class="field-note">OOM kills count processes stopped because memory ran out. Lowering the memory limit below current use can stop processes.</p>
+      <label for="resources-preset">Resource preset</label>
+      <select id="resources-preset" aria-describedby="resources-detail"></select>
+      <p class="field-note" id="resources-detail"></p>
+      <p class="field-note">Memory and CPU limits change immediately when applied. Cargo defaults only take effect at launch. No project files or settings are changed.</p>
+      <button id="resources-apply" class="primary-button" type="submit" disabled>Apply preset</button>
     </form>
   </dialog>
   <dialog id="usage-dialog" aria-labelledby="usage-title" aria-describedby="usage-note">
@@ -252,6 +267,11 @@
       </div>
       <datalist id="session-folder-options"></datalist>
       <p id="folder-help" class="field-note">Use Work/Project for nested folders. To change the working directory, use another project’s + button.</p>
+      <div id="new-resources" hidden>
+        <label for="new-preset">Resource preset</label>
+        <select id="new-preset" aria-describedby="new-preset-detail"></select>
+        <p class="field-note" id="new-preset-detail"></p>
+      </div>
       <label for="new-name">Session name <span class="muted">(optional)</span></label><input id="new-name" maxlength="200" placeholder="What are we working on?" autocomplete="off">
       <p id="new-error" class="form-error" role="alert" hidden></p><button id="create-session" class="primary-button" type="submit">Create session <span aria-hidden="true">&rarr;</span></button>
     </form>
