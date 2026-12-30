@@ -2,13 +2,14 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import { Text } from "@earendil-works/pi-tui"
 import { Type } from "typebox"
 import { connectBroker, createPostRelay } from "../rpc-runtime/post-client.mjs"
+import { LoopGuard } from "../rpc-runtime/post-policy.mjs"
 
 // This adapter never opens the local pi-post registry, even on broker failure.
 export default function brokerPost(pi: ExtensionAPI) {
   const brokerEnv = { PI_POST_BROKER_FD: process.env.PI_POST_BROKER_FD, PI_POST_BROKER_SOCKET: process.env.PI_POST_BROKER_SOCKET }
   let client: any, relay: any, timer: ReturnType<typeof setInterval> | undefined
   let draining = false, running = false, self: any
-  const recent = new Map<string, { body: string, at: number, times: number[] }>()
+  const guard = new LoopGuard()
   const request = (method: string, params?: any) => {
     if (!client) return Promise.reject(new Error("Messaging broker unavailable"))
     return client.request(method, params)
@@ -26,13 +27,9 @@ export default function brokerPost(pi: ExtensionAPI) {
       for (const message of messages) {
         if (!running) break
         const mode = process.env.PI_POST_INBOUND
-        const now = Date.now(), key = message.from.address ?? `process:${message.from.name}`
-        const old = recent.get(key)
-        const times = (old?.times ?? []).filter(t => now - t < 60_000)
-        let accept = mode !== "refuse" && !(old?.body === message.body && now - old.at < 30_000) && times.length < 4
-        if (accept) {
-          recent.set(key, { body: message.body, at: now, times: [...times, now] })
-          if (mode === "ask" && ctx.hasUI) accept = await ctx.ui.confirm(`Message from ${message.from.name}`, message.body.slice(0, 200))
+        let accept = mode !== "refuse" && guard.check(message) === "deliver"
+        if (accept && mode === "ask" && ctx.hasUI) {
+          accept = await ctx.ui.confirm(`Message from ${message.from.name}`, message.body.slice(0, 200))
         }
         // Confirmation can outlive an archive action. Ask the authoritative
         // broker again immediately before injection; never wake a hidden archive.

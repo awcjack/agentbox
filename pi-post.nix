@@ -37,6 +37,7 @@ stdenvNoCC.mkDerivation (finalAttrs: {
     cp ${./extensions/pi-post.ts} $out/share/pi-post/extensions/pi-post.ts
     cp ${./extensions/pi-post-archive.mjs} $out/share/pi-post/src/archive.mjs
     install -m755 ${./extensions/pi-post-cli.mjs} $out/share/pi-post/bin/pi-post.mjs
+    cp ${./rpc-runtime/post-policy.mjs} $out/share/pi-post/rpc-runtime/post-policy.mjs
     cp ${./extensions/pi-post-broker.ts} $out/share/pi-post/extensions/pi-post-broker.ts
     cp ${./rpc-runtime/post-client.mjs} $out/share/pi-post/rpc-runtime/post-client.mjs
     cp ${./rpc-runtime/post-cli.mjs} $out/share/pi-post/rpc-runtime/post-cli.mjs

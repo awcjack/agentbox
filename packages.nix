@@ -353,6 +353,7 @@ in
         cp ${./rpc-runtime/defaults-channel.mjs} $out/defaults-channel.mjs
         cp ${./rpc-runtime/defaults-authority.mjs} $out/defaults-authority.mjs
         cp ${./rpc-runtime/post-broker.mjs} $out/post-broker.mjs
+        cp ${./rpc-runtime/post-policy.mjs} $out/post-policy.mjs
         cp ${./rpc-runtime/post-client.mjs} $out/post-client.mjs
         cp ${./rpc-runtime/post-cli.mjs} $out/post-cli.mjs
         cp ${./rpc-runtime/browser-config.test.mjs} $out/browser-config.test.mjs

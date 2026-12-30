@@ -2,6 +2,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { constants, closeSync, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
+import { OutboundGuard } from './post-policy.mjs';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const ADDRESS = /^s-[0-9a-f]{12}$/;
@@ -246,18 +247,19 @@ export function createPostBroker({ root, profiles, now = Date.now }) {
       }
       // Descendants share one sandbox principal; registering fresh child IDs
       // must not manufacture a fresh cross-session spam budget.
-      const history = (rates.get(r.rootSessionId) || []).filter(e => now() - e.at < 60000);
-      if (history.length + resolved.length > 8 || resolved.some(t => history.filter(e => e.to === t.address).length >= 4)) fail('message rate limit');
-      if (resolved.some(t => files(t.address).length >= 50)) fail('mailbox backlog limit');
+      const guard = rates.get(r.rootSessionId) ?? new OutboundGuard();
+      const addresses = resolved.map(t => t.address);
       const at = now();
+      guard.assertAllowed(addresses, at);
+      if (resolved.some(t => files(t.address).length >= 50)) fail('mailbox backlog limit');
       for (const t of resolved) {
         if (!valid(t)) fail('target archived');
         const id = `${String(at).padStart(13, '0')}-${randomBytes(4).toString('hex')}`;
         const message = { v: 1, id, from: { kind: 'session', address: r.address, name: r.name, cwd: r.cwd }, body: p.body, sentAt: at, ...(replyTo ? { replyTo } : {}) };
         write(join(inbox(t.address), `${id}.json`), message);
-        history.push({ at, to: t.address });
       }
-      rates.set(r.rootSessionId, history);
+      guard.record(addresses, at);
+      rates.set(r.rootSessionId, guard);
       return { receipts: resolved.map(t => ({ address: t.address, status: 'queued' })) };
     }
     if (req.method === 'poll' || req.method === 'inbox') {
