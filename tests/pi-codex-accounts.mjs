@@ -4,7 +4,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { codexResolver, serveCodexAuth } from "../rpc-runtime/codex-auth.mjs";
+import { oauthResolver, serveOAuth } from "../rpc-runtime/codex-auth.mjs";
 
 const root = process.argv[2];
 assert.ok(root, "usage: node tests/pi-codex-accounts.mjs <pi package directory>");
@@ -308,7 +308,8 @@ try {
   const dir = await mkdtemp(join(tmpdir(), "pi-login-"));
   const path = join(dir, "auth.json");
   const cli = AuthStorage.create(path);
-  let bridge = await serveCodexAuth(codexResolver(root, path));
+  const resolve = oauthResolver(root, path);
+  let bridge = await serveOAuth(resolve);
   const stale = credential("spent", 0);
   const attempts = [];
   globalThis.fetch = async (url, init) => {
@@ -325,12 +326,29 @@ try {
     const rpc = await loadExtensions([extension], dir);
     assert.deepEqual(rpc.errors, []);
     const providers = rpc.runtime.pendingNativeProviderRegistrations.map(({ provider }) => provider);
-    assert.deepEqual(providers.map(p => p.id).sort(), ["codex-work", "openai-codex"]);
+    const oauthIds = builtinProviders().filter(p => p.auth.oauth).map(p => p.id);
+    assert.deepEqual(providers.map(p => p.id).sort(), [...oauthIds, "codex-work"].sort());
     assert.equal(providers.find(p => p.id === native.id).refreshModelsAuth, "public");
     // Authentication belongs to the registered providers, not a global patch.
     delete process.env.PI_RPC_CODEX_AUTH_SOCKET;
     const sandbox = ai.createModels({ credentials });
     for (const provider of providers) sandbox.setProvider(provider);
+    for (const id of oauthIds) {
+      await cli.modify(id, async () => credential(id));
+      assert.deepEqual(await resolve(id), { access: token(id), expires: (await cli.read(id)).expires });
+    }
+    await cli.modify("untrusted-extension", async () => credential("other"));
+    await assert.rejects(resolve("untrusted-extension"), /Unsupported OAuth/);
+    await cli.modify("anthropic", async () => ({ type: "api_key", key: "!must-not-run" }));
+    await assert.rejects(resolve("anthropic"), /login unavailable/);
+    await credentials.modify("anthropic", async () => credential("private", 0));
+    await cli.modify("anthropic", async () => credential("shared"));
+    assert.equal((await sandbox.getAuth("anthropic")).auth.apiKey, token("shared"));
+    await cli.modify("anthropic", async () => credential("shared-new"));
+    assert.equal((await sandbox.getAuth("anthropic")).auth.apiKey, token("shared-new"));
+    await cli.modify("github-copilot", async () => ({ ...credential("copilot"), enterpriseUrl: "example.test" }));
+    await credentials.modify("github-copilot", async () => credential("old-copilot"));
+    assert.match((await sandbox.getAuth("github-copilot")).auth.baseUrl, /example\.test/);
     await cli.modify(native.id, async () => credential("current-personal"));
     await cli.modify("codex-work", async () => stale);
     await credentials.modify("codex-work", async () => stale);

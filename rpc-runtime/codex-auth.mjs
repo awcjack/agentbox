@@ -4,35 +4,51 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 
-// Only the packaged provider and the supervisor's own login file participate.
-// In particular, never load project config or resolve !command API keys here.
-export function codexResolver(root, authPath) {
+// The packaged SDK, not the socket caller, defines the provider allowlist.
+// Never load project config, run third-party extensions or resolve !command keys.
+export function oauthResolver(root, authPath) {
   let sdk;
   async function load() {
     if (!root?.startsWith("/nix/store/")) throw new Error("Packaged Pi SDK is unavailable");
-    const [{ AuthStorage }, { openaiCodexProvider }] = await Promise.all([
+    const [{ AuthStorage }, { builtinProviders }] = await Promise.all([
       import(pathToFileURL(join(root, "dist/core/auth-storage.js"))),
-      import(pathToFileURL(join(root, "node_modules/@earendil-works/pi-ai/dist/providers/openai-codex.js"))),
+      import(pathToFileURL(join(root, "node_modules/@earendil-works/pi-ai/dist/providers/all.js"))),
     ]);
-    return { store: AuthStorage.create(authPath), oauth: openaiCodexProvider().auth.oauth };
+    const providers = new Map();
+    for (const { id, auth } of builtinProviders()) {
+      if (auth.oauth) providers.set(id, auth.oauth);
+    }
+    providers.set("codex-work", providers.get("openai-codex"));
+    return { store: AuthStorage.create(authPath), providers };
   }
   return async provider => {
-    const { store, oauth } = await (sdk ??= load());
+    const { store, providers } = await (sdk ??= load());
+    const oauth = providers.get(provider);
+    if (!oauth) throw new Error("Unsupported OAuth provider");
     // Pi's cross-process lock covers the authoritative read, any rotation and
     // its persistence. A disconnected caller must not interrupt that write.
     const login = await store.modify(provider, async current => {
+      // Match Pi's five-minute minimum validity for all stored OAuth logins.
       if (current?.type !== "oauth" || current.expires > Date.now() + 300_000) return undefined;
       return oauth.refresh(current, AbortSignal.timeout(15_000));
     });
-    if (login?.type !== "oauth") throw new Error("Codex login unavailable");
-    return { access: login.access, expires: login.expires };
+    if (login?.type !== "oauth") throw new Error("OAuth login unavailable");
+    return publicLogin(provider, login);
   };
+}
+
+// Whitelist response fields even if a resolver later returns the full login.
+// Copilot needs its current enterprise domain to select the correct API host.
+function publicLogin(provider, { access, expires, enterpriseUrl }) {
+  if (typeof access !== "string" || !access || !Number.isFinite(expires)) throw new Error("Invalid login");
+  return provider === "github-copilot" && typeof enterpriseUrl === "string"
+    ? { access, expires, enterpriseUrl } : { access, expires };
 }
 
 // A single read-only socket mount also works for delegated Pi processes. The
 // request is exactly one provider name followed by EOF, never a path or token.
-export async function serveCodexAuth(resolve) {
-  const dir = await mkdtemp(join(tmpdir(), "pi-codex-"));
+export async function serveOAuth(resolve) {
+  const dir = await mkdtemp(join(tmpdir(), "pi-oauth-"));
   const path = join(dir, "auth.sock");
   const pending = new Map();
   const server = createServer({ allowHalfOpen: true }, socket => {
@@ -41,17 +57,16 @@ export async function serveCodexAuth(resolve) {
     let provider = "";
     socket.on("data", chunk => {
       provider += chunk.toString("latin1");
-      if (provider.length > 12) socket.destroy();
+      if (provider.length > 64) socket.destroy();
     });
     socket.on("end", async () => {
-      if (socket.destroyed || (provider !== "codex-work" && provider !== "openai-codex")) return socket.destroy();
+      if (socket.destroyed || !/^[a-z0-9][a-z0-9._-]{0,63}$/.test(provider)) return socket.destroy();
       socket.setTimeout(50_000);
       try {
         if (!pending.has(provider)) {
           pending.set(provider, resolve(provider).finally(() => pending.delete(provider)));
         }
-        const { access, expires } = await pending.get(provider);
-        socket.end(JSON.stringify({ access, expires }));
+        socket.end(JSON.stringify(publicLogin(provider, await pending.get(provider))));
       } catch {
         // Never forward OAuth response bodies, filesystem details or SDK errors.
         socket.end();

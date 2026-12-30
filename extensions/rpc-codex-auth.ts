@@ -3,7 +3,7 @@ import type { OAuthCredential, Provider } from "@earendil-works/pi-ai";
 
 // One account name per connection, framed by EOF. Never send the private
 // credential to the supervisor or fall back to spending its refresh token.
-async function requestLogin(path: string, provider: string, signal?: AbortSignal): Promise<OAuthCredential> {
+export async function requestLogin(path: string, provider: string, signal?: AbortSignal): Promise<OAuthCredential> {
   const timeout = AbortSignal.timeout(50_000);
   const socket = createConnection({ path, signal: signal ? AbortSignal.any([signal, timeout]) : timeout });
   try {
@@ -13,15 +13,22 @@ async function requestLogin(path: string, provider: string, signal?: AbortSignal
       data += chunk;
       if (data.length > 65536) throw new Error();
     }
-    const { access, expires } = JSON.parse(data);
+    const { access, expires, enterpriseUrl } = JSON.parse(data);
     if (typeof access !== "string" || !access || !Number.isFinite(expires)) throw new Error();
-    return { type: "oauth", access, expires, refresh: "" };
+    return {
+      type: "oauth", access, expires, refresh: "",
+      ...(provider === "github-copilot" && typeof enterpriseUrl === "string" ? { enterpriseUrl } : {}),
+    };
   } catch {
     signal?.throwIfAborted();
     throw new Error(`Could not obtain ${provider} login. Check Pi RPC and /login in Pi Agent, then retry.`);
   } finally {
     socket.destroy();
   }
+}
+
+export function rpcLoginSocket() {
+  return process.env.PI_AGENTBOX_RPC === "1" ? process.env.PI_RPC_CODEX_AUTH_SOCKET : undefined;
 }
 
 export function withRpcLogin(provider: Provider, path: string): Provider {

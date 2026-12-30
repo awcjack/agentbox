@@ -41,7 +41,7 @@ const seedDir = "/run/pi-seed";
 const configNames = ["auth.json", "settings.json", "models.json"];
 // Executed only AFTER entering bwrap. Tools are absolute trusted package paths,
 // never resolved via a profile-controlled PATH. Each invocation gets fresh copies;
-// Changes to copies are lost on exit. Codex request auth and explicit defaults
+// Changes to copies are lost on exit. Packaged OAuth providers and explicit defaults
 // use separate supervisor-owned bridges, not writes back from these copies.
 // Bubblewrap keeps inherited descriptors; it has no --preserve-fds. Close extras
 // inside this trusted bootstrap so only stdio and explicit broker bridges remain.
@@ -320,9 +320,10 @@ export function buildSandboxLaunch({ executable, args, profile, sandbox, history
     }
     launchArgs.push("--ro-bind", target, `${seedDir}/${name}`);
   }
-  if (sandbox.codexAuthSocket) {
-    const socket = canonical(sandbox.codexAuthSocket, "Codex auth socket");
-    if (!statSync(socket).isSocket()) throw new Error("Codex auth bridge must be a Unix socket");
+  if (sandbox.oauthSocket) {
+    const socket = canonical(sandbox.oauthSocket, "OAuth socket");
+    if (!statSync(socket).isSocket()) throw new Error("OAuth bridge must be a Unix socket");
+    // Keep the original wire path and environment variable for existing clients.
     const destination = `${seedDir}/codex.sock`;
     launchArgs.push("--ro-bind", socket, destination, "--setenv", "PI_RPC_CODEX_AUTH_SOCKET", destination);
   }

@@ -12,7 +12,7 @@ import { preparePrivateHistory, changeStoredHistory, normalizeSessionFolder, ses
 import { isDeepStrictEqual } from "node:util";
 import { browseFolders, containsFolder, selectFolder } from "./folders.mjs";
 import { spawnWithSessionCaches, buildSandboxLaunch, validateHistoryRoot, SANDBOX_OUTPUT_PATH } from "./sandbox.mjs";
-import { serveCodexAuth } from "./codex-auth.mjs";
+import { serveOAuth } from "./codex-auth.mjs";
 import { DownloadError, readWorkspaceDownload } from "./downloads.mjs";
 import { createBrowserClient } from "./browser-channel.mjs";
 import { createEvidenceStore } from "./browser-evidence.mjs";
@@ -2938,12 +2938,12 @@ export function createRuntime(runtimeConfig, dependencies = {}) {
   const retentionTimer = config.retention.enable && setInterval(runRetention, config.retention.cleanupIntervalHours * 3_600_000);
   if (retentionTimer) retentionTimer.unref?.();
 
-  let codexBridge;
+  let oauthBridge;
   async function listen() {
     if (server.listening) return server.address();
-    if (sandbox.enable && dependencies.codexAuth) {
-      codexBridge ??= await serveCodexAuth(dependencies.codexAuth);
-      sandbox.codexAuthSocket = codexBridge.path;
+    if (sandbox.enable && dependencies.oauth) {
+      oauthBridge ??= await serveOAuth(dependencies.oauth);
+      sandbox.oauthSocket = oauthBridge.path;
     }
     await new Promise((resolve, reject) => {
       server.once("error", reject);
@@ -2979,7 +2979,7 @@ export function createRuntime(runtimeConfig, dependencies = {}) {
       history.close();
       for (const session of sessions.values()) session.evidence?.dispose();
       postBroker?.close();
-      await codexBridge?.close();
+      await oauthBridge?.close();
       clearTimeout(forceClose);
       sessions.clear();
     })();

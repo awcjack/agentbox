@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import { createRuntime } from "./runtime.mjs";
-import { codexResolver } from "./codex-auth.mjs";
+import { oauthResolver } from "./codex-auth.mjs";
 import { createPublicCatalog, loadPublicCatalog } from "./public-catalog.mjs";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -19,8 +19,8 @@ try {
   const config = JSON.parse(await readFile(configPath, "utf8"));
   const publicCatalog = process.env.PI_RPC_PI_PACKAGE_DIR && process.env.PI_OFFLINE === undefined
     ? createPublicCatalog(() => loadPublicCatalog(process.env.PI_RPC_PI_PACKAGE_DIR)) : undefined;
-  const codexAuth = process.env.PI_RPC_PI_PACKAGE_DIR ? codexResolver(process.env.PI_RPC_PI_PACKAGE_DIR) : undefined;
-  runtime = createRuntime(config, { spawn, diagnostics, publicCatalog, codexAuth });
+  const oauth = process.env.PI_RPC_PI_PACKAGE_DIR ? oauthResolver(process.env.PI_RPC_PI_PACKAGE_DIR) : undefined;
+  runtime = createRuntime(config, { spawn, diagnostics, publicCatalog, oauth });
   const address = await runtime.listen();
   diagnostics.record("runtime_started");
   process.stderr.write(`pi-rpc-runtime listening on ${address.address}:${address.port}\n`);

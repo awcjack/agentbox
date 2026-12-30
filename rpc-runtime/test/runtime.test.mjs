@@ -147,7 +147,7 @@ test("enabled sandbox wraps Pi and creates session storage before launch", { ski
   }
 });
 
-test("sandbox Codex socket only resolves named accounts and never returns refresh data or errors", { skip: process.platform !== "linux" }, async t => {
+test("sandbox OAuth socket only accepts provider IDs and never returns refresh data or errors", { skip: process.platform !== "linux" }, async t => {
   const root = await mkdtemp(join(tmpdir(), "pi-codex-runtime-"));
   t.after(() => rm(root, { recursive: true, force: true }));
   const cwd = join(root, "project");
@@ -158,7 +158,7 @@ test("sandbox Codex socket only resolves named accounts and never returns refres
     profiles: { default: { cwd, sessionDir: join(root, "history"), env: { PI_RPC_CODEX_AUTH_SOCKET: "/ignored" } } },
   }), {
     realpath: sandboxRealpath,
-    async codexAuth(provider) {
+    async oauth(provider) {
       calls.push(provider);
       if (provider === "openai-codex") throw new Error("private details");
       return { access: "fixture", expires: 123, refresh: "not shared" };
@@ -178,10 +178,13 @@ test("sandbox Codex socket only resolves named accounts and never returns refres
     for await (const chunk of socket) result += chunk;
     return result;
   };
-  assert.equal(await request("other"), "");
+  assert.equal(await request("cursor\n"), "");
+  assert.equal(await request("../cursor"), "");
+  assert.equal(await request("a".repeat(65)), "");
+  assert.deepEqual(JSON.parse(await request("cursor")), { access: "fixture", expires: 123 });
   assert.equal(await request("openai-codex"), "");
   assert.deepEqual(JSON.parse(await request("codex-work")), { access: "fixture", expires: 123 });
-  assert.deepEqual(calls, ["openai-codex", "codex-work"]);
+  assert.deepEqual(calls, ["cursor", "openai-codex", "codex-work"]);
   await runtime.close();
   await assert.rejects(stat(path), { code: "ENOENT" });
 });
@@ -448,7 +451,7 @@ async function fixture(t, customConfig = config(), options = {}) {
     diagnostics: options.diagnostics,
     defaultsStore: options.defaultsStore,
     publicCatalog: options.publicCatalog,
-    codexAuth: options.codexAuth,
+    oauth: options.oauth,
     browserSettingsPath: options.browserSettingsPath,
     projectMcpSettingsDir: options.projectMcpSettingsDir,
   });
