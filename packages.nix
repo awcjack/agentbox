@@ -341,6 +341,7 @@ in
       testSource = pkgs.runCommand "pi-rpc-runtime-test-source" { } ''
         mkdir -p $out/test
         cp ${./rpc-runtime/runtime.mjs} $out/runtime.mjs
+        cp ${./rpc-runtime/resources.mjs} $out/resources.mjs
         cp ${./rpc-runtime/usage.mjs} $out/usage.mjs
         cp ${./rpc-runtime/project-mcp.mjs} $out/project-mcp.mjs
         cp ${./rpc-runtime/main.mjs} $out/main.mjs

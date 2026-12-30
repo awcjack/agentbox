@@ -22,6 +22,7 @@ import { createFileDefaultsStore, projectDefaults } from "./defaults-store.mjs";
 import { serveDefaultsChannel } from "./defaults-channel.mjs";
 import { createDefaultsAuthority } from "./defaults-authority.mjs";
 import { discoverOrphanSessionDirs, discoverWorkspaceProfiles, PROFILE_NAME_RE } from "./discover-profiles.mjs";
+import { resourcePolicy, SessionResources } from "./resources.mjs";
 import { messageTitle } from "./web/session-title.mjs";
 import { createProjectMcpStore, managedMcpServerNames, MAX_PROJECT_MCP_BYTES, PROJECT_MCP_ENV, validateHiddenMcp } from "./project-mcp.mjs";
 
@@ -335,7 +336,7 @@ export function normalizeConfig(runtimeConfig, environment = process.env, depend
   // The managed browser extension owns validation of the browser section.
   assertKnownKeys(root, new Set(["version", "defaults", "servers", "piRpcApi", "browser"]), "runtime config");
   const raw = assertObject(root.piRpcApi, "piRpcApi");
-  assertKnownKeys(raw, new Set(["host", "port", "executable", "allowedOrigins", "auth", "allowedCommands", "profiles", "autoDiscoverProfiles", "limits", "sandbox", "retention", "restoreSessions"]), "piRpcApi");
+  assertKnownKeys(raw, new Set(["host", "port", "executable", "allowedOrigins", "auth", "allowedCommands", "profiles", "autoDiscoverProfiles", "limits", "sandbox", "retention", "restoreSessions", "resourcePresets", "resourceDefaults"]), "piRpcApi");
   if (raw.restoreSessions !== undefined && typeof raw.restoreSessions !== "boolean") throw new Error("piRpcApi.restoreSessions must be a boolean");
   const policy = raw.retention === undefined ? {} : assertObject(raw.retention, "piRpcApi.retention");
   assertKnownKeys(policy, new Set(["enable", "archiveAfterDays", "deleteArchivedAfterDays", "cleanupIntervalHours"]), "piRpcApi.retention");
@@ -701,6 +702,7 @@ export function normalizeConfig(runtimeConfig, environment = process.env, depend
     port,
     executable,
     sandbox,
+    resources: resourcePolicy(raw, sandbox),
     browserEnabled: root.browser?.enable === true,
     recordingEnabled: root.browser?.enable === true && root.browser.recording === true,
     managedBrowserIdleTimeoutMs: validBrowserIdleTimeout(root.browser?.idleTimeoutMs) ? root.browser.idleTimeoutMs : 1_800_000,
@@ -869,7 +871,7 @@ function sandboxStorage(kind, profileName, sessionDir, nativeId) {
 }
 
 class Session extends EventEmitter {
-  constructor({ id, profileName, profile, resume, resumePath, restoredFrom, privateHistory, name, folder, config, hiddenMcp, browserIdleTimeoutMs, evidence, postBroker, defaultsStore, spawnProcess, signalProcessGroup, now, uuid, diagnose }) {
+  constructor({ id, resources, profileName, profile, resume, resumePath, restoredFrom, privateHistory, name, folder, config, hiddenMcp, browserIdleTimeoutMs, evidence, postBroker, defaultsStore, spawnProcess, signalProcessGroup, now, uuid, diagnose }) {
     super();
     this.id = id;
     this.profileName = profileName;
@@ -938,7 +940,8 @@ class Session extends EventEmitter {
     const postSessionId = resume ?? id;
     const catalog = sandbox.enable && profile.env.PI_OFFLINE === undefined && !args.includes("--offline")
       ? config.publicCatalog?.seed() : undefined;
-    const env = { ...SAFE_CHILD_ENV, ...profile.env, PI_AGENTBOX_RPC: "1" };
+    this.resources = resources;
+    const env = { ...SAFE_CHILD_ENV, ...profile.env, ...resources?.environment(), PI_AGENTBOX_RPC: "1" };
     delete env.PI_RPC_FRESH_SESSION_ID;
     delete env.PI_RPC_PRIVATE_HISTORY;
     if (privateHistory) {
@@ -967,7 +970,7 @@ class Session extends EventEmitter {
     let launch;
     this.child = spawnWithSessionCaches(sandbox, cacheMounts => {
       launch = buildSandboxLaunch({ sandbox, profile, history: privateHistory, outputDir: this.outputs?.path, executable: config.executable, args, browserRpcFd, postRpcFd, defaultsRpcFd, seedCatalog: Boolean(catalog) }, { cacheMounts });
-      return spawnProcess(launch.executable, launch.args, {
+      const options = {
         cwd: profile.cwd,
         env,
         stdio: defaultsRpcFd === 6
@@ -977,7 +980,11 @@ class Session extends EventEmitter {
             : browserRpcFd === 3 ? ["pipe", "pipe", "pipe", "pipe"] : ["pipe", "pipe", "pipe"],
         detached: process.platform !== "win32",
         windowsHide: true,
-      });
+      };
+      return resources ? resources.spawn(spawnProcess, launch, options) : spawnProcess(launch.executable, launch.args, options);
+    });
+    if (resources) this.once("exit", () => {
+      resources.request({ action: "release", group: resources.group }).catch(() => {});
     });
 
     this.browserChannel = browserRpcFd === 3 && this.child.stdio?.[3]
@@ -1060,6 +1067,7 @@ class Session extends EventEmitter {
       name: this.name?.trim() || this.previewName,
       nativeSessionId: this.nativeSessionId,
       ...(this.restoredFrom && { restoredFrom: this.restoredFrom }),
+      ...(this.resources && { resourcePreset: this.resources.name }),
       ...(this.folder === undefined ? {} : { folder: this.folder }),
       conversationReplacing: this.conversationReplacing,
       ...(this.evidence ? { verificationEvidence: 1 } : {}),
@@ -1905,6 +1913,32 @@ export function createRuntime(runtimeConfig, dependencies = {}) {
     checkpoint();
   }
 
+  function validatePreset(name) {
+    if (!config.resources || (name !== null && (typeof name !== "string" || !Object.hasOwn(config.resources.presets, name)))) {
+      throw new HttpError(400, "invalid_resource_preset", "Choose a configured resource preset or Shared");
+    }
+    return name;
+  }
+
+  function sessionResources(profile, requested, resume) {
+    if (!config.resources && requested === undefined) return;
+    let name = requested;
+    if (name === undefined && resume) name = history.resourcePreset(resume);
+    if (name === undefined) name = Object.hasOwn(config.resources.defaults, profile) ? config.resources.defaults[profile] : null;
+    return new SessionResources(config.resources, validatePreset(name), dependencies.requestResources);
+  }
+
+  async function awaitPlacement(session) {
+    try {
+      await session.resources.place(() => {
+        if (shuttingDown || session.status !== "running") throw new Error("startup interrupted");
+        history.saveResourcePreset(session.nativeSessionId, session.resources.name);
+      });
+    } catch {
+      throw new HttpError(503, "resources_unavailable", "Could not place Pi in its session cgroup. Check the host resource broker and saved preset storage.");
+    }
+  }
+
   async function startSession(body, { selectedFolder, folder, evidenceOwner, restoredFrom } = {}) {
     let profile = selectedFolder?.profile ?? config.profiles.get(body.profile);
     if (body.resume !== undefined && profile.sessionDir === undefined) {
@@ -1928,6 +1962,7 @@ export function createRuntime(runtimeConfig, dependencies = {}) {
     try {
       const hiddenMcp = await readProjectMcp(body.profile);
       const saved = body.resume ? await resolveHistorySession(profile, body.resume, { details: true, selection: true }) : undefined;
+      const resources = sessionResources(body.profile, body.resourcePreset, body.resume);
       const resumePath = saved?.path;
       if (body.resume && !resumePath) throw new HttpError(404, "resume_not_found", "an exact, unique Pi session for this profile was not found");
       if (restoredFrom) {
@@ -1980,14 +2015,17 @@ export function createRuntime(runtimeConfig, dependencies = {}) {
         privateHistory = await preparePrivateHistory(profile, body.resume ?? id, resumePath, config.limits.maxRecordBytes);
         if (shuttingDown) throw new HttpError(503, "shutting_down", "runtime is shutting down");
       }
-      session = new Session({ id, restoredFrom, privateHistory, evidence: evidenceOwner && bindEvidence(id, evidenceOwner), profileName: body.profile, profile, resume: body.resume, resumePath, name: body.name, folder, config, hiddenMcp, browserIdleTimeoutMs, postBroker, defaultsStore, spawnProcess, signalProcessGroup, now, uuid, diagnose });
-      if (saved?.selection) {
+      session = new Session({ id, resources, restoredFrom, privateHistory, evidence: evidenceOwner && bindEvidence(id, evidenceOwner), profileName: body.profile, profile, resume: body.resume, resumePath, name: body.name, folder, config, hiddenMcp, browserIdleTimeoutMs, postBroker, defaultsStore, spawnProcess, signalProcessGroup, now, uuid, diagnose });
+      if (resources || saved?.selection) {
         session.conversationLocked = true;
         preparing.add(session);
         session.once("exit", () => preparing.delete(session));
-        // Fast mode uses a slash prompt; unattended recovery sends no prompts.
-        const selection = restoredFrom ? { ...saved.selection, fast: null } : saved.selection;
-        await restoreMetadataSelection(session, selection, body.resume);
+        if (resources) await awaitPlacement(session);
+        if (saved?.selection) {
+          // Fast mode uses a slash prompt; unattended recovery sends no prompts.
+          const selection = restoredFrom ? { ...saved.selection, fast: null } : saved.selection;
+          await restoreMetadataSelection(session, selection, body.resume);
+        }
         if (shuttingDown || session.status !== "running") throw new HttpError(503, "resume_interrupted", "session stopped during resume");
         session.conversationLocked = false;
         preparing.delete(session);
@@ -2071,7 +2109,7 @@ export function createRuntime(runtimeConfig, dependencies = {}) {
         authenticate(request, config, "profiles:read");
         try { config.refreshProfiles?.(); }
         catch { throw new HttpError(503, "profile_discovery_failed", "Project discovery failed. Existing projects remain available; retry Refresh after checking the workspace and discovery limit."); }
-        return json(response, 200, { profiles: [...config.profiles.keys()] });
+        return json(response, 200, { profiles: [...config.profiles.keys()], ...config.resources?.public });
       }
       if (url.pathname === "/v1/project-mcp" && ["GET", "PUT"].includes(request.method)) {
         authenticate(request, config, request.method === "GET" ? "sessions:read" : "sessions:write");
@@ -2326,7 +2364,7 @@ export function createRuntime(runtimeConfig, dependencies = {}) {
         const body = await readJson(request, config.limits.maxBodyBytes);
         if (!body || typeof body !== "object" || Array.isArray(body)) throw new HttpError(400, "invalid_session", "session request must be an object");
         const keys = Object.keys(body);
-        if (keys.some((key) => !["profile", "cwd", "resume", "name", "folder", "verificationEvidence"].includes(key))) throw new HttpError(400, "invalid_session", "session request contains an unknown field");
+        if (keys.some((key) => !["profile", "cwd", "resume", "name", "folder", "verificationEvidence", "resourcePreset"].includes(key))) throw new HttpError(400, "invalid_session", "session request contains an unknown field");
         let evidenceOwner;
         if (body.verificationEvidence !== undefined) {
           if (body.verificationEvidence !== true || body.resume !== undefined) throw new HttpError(400, "invalid_session", "verificationEvidence requires a fresh session and true");
@@ -2355,11 +2393,12 @@ export function createRuntime(runtimeConfig, dependencies = {}) {
         if (body.name !== undefined && (typeof body.name !== "string" || body.name.length < 1 || body.name.length > 200 || /[\u0000-\u001f\u007f]/.test(body.name))) {
           throw new HttpError(400, "invalid_name", "name must be 1-200 characters without controls");
         }
+        if (body.resume && body.resourcePreset !== undefined) authenticate(request, config, "sessions:write");
         const session = await startSession(body, { selectedFolder, folder, evidenceOwner });
         return json(response, 201, { session: session.metadata() });
       }
 
-      const match = /^\/v1\/sessions\/([^/]+)(?:\/(rpc|events|ui|conversation|export|usage|auto|uploads|downloads|artifacts\/[a-f0-9-]{36}|browser(?:\/frame|\/control)?|subagents\/[^/]+))?$/.exec(url.pathname);
+      const match = /^\/v1\/sessions\/([^/]+)(?:\/(rpc|events|ui|conversation|export|usage|resources|auto|uploads|downloads|artifacts\/[a-f0-9-]{36}|browser(?:\/frame|\/control)?|subagents\/[^/]+))?$/.exec(url.pathname);
       if (!match || !SESSION_ID_RE.test(match[1])) throw new HttpError(404, "not_found", "route not found");
       const session = sessions.get(match[1]);
       const action = match[2];
@@ -2383,6 +2422,30 @@ export function createRuntime(runtimeConfig, dependencies = {}) {
       if (!session) throw new HttpError(404, "session_not_found", "session not found");
       if (session.evidence && request.method !== "GET" && authenticate(request, config, "browser:evidence") !== session.evidence.owner) {
         throw new HttpError(403, "insufficient_scope", "Verification session belongs to another principal");
+      }
+      if (action === "resources" && session.resources) {
+        const write = request.method === "PUT";
+        authenticate(request, config, write ? "sessions:write" : "sessions:read");
+        if (!write && request.method !== "GET") throw new HttpError(405, "method_not_allowed", "Use GET or PUT");
+        const resources = session.resources;
+        let name;
+        if (write) {
+          const body = await readJson(request, config.limits.maxBodyBytes);
+          if (!body || Object.keys(body).length !== 1) throw new HttpError(400, "invalid_resource_preset", "Expected resourcePreset only");
+          name = validatePreset(body.resourcePreset);
+        }
+        checkNativePrecondition(request, session, sessions.get(session.id));
+        if (sessions.get(session.id) !== session || session.status !== "running" || session.conversationLocked || resources.updating) {
+          throw new HttpError(409, "session_busy", "Refresh and retry on the running session");
+        }
+        if (write) resources.updating = true;
+        try {
+          const stats = write ? await resources.apply("set", name) : await resources.request({ action: "read", group: resources.group });
+          if (write) history.saveResourcePreset(session.nativeSessionId, name);
+          return json(response, 200, { ...stats, resourcePreset: resources.name, launchPreset: resources.launchPreset });
+        } catch {
+          throw new HttpError(503, "resources_unavailable", "Could not confirm session resources. Check the resource broker before retrying.");
+        } finally { if (write) resources.updating = false; }
       }
       if (action === "usage" || action?.startsWith("subagents/")) {
         authenticate(request, config, "sessions:read");
@@ -2539,6 +2602,7 @@ export function createRuntime(runtimeConfig, dependencies = {}) {
           || session.agentBusy || session.agentCompacting || session.compactRpc?.status === "pending" || session.promptRpc?.status === "pending") {
           throw new HttpError(409, "conversation_busy", "wait for Pi to settle and resolve pending commands or dialogs; uncertain writes require restarting the session");
         }
+        if (session.resources?.updating) throw new HttpError(409, "session_busy", "Resource update in progress");
         session.conversationLocked = true;
         let child, reservation, sourceReservation, committed = false;
         const readSnapshot = async (target) => {
@@ -2613,7 +2677,7 @@ export function createRuntime(runtimeConfig, dependencies = {}) {
             const privateHistory = config.sandbox.enable ? await preparePrivateHistory(session.profile, nativeId, path, config.limits.maxRecordBytes,
               { source: session.taskProfile, entries: prefix }) : undefined;
             if (shuttingDown) throw new Error("runtime is shutting down");
-            child = new Session({ privateHistory, id: body.action === "fork" ? uuid() : session.id, profileName: session.profileName, profile: session.profile,
+            child = new Session({ privateHistory, resources: sessionResources(session.profileName, session.resources?.name), id: body.action === "fork" ? uuid() : session.id, profileName: session.profileName, profile: session.profile,
               resume: nativeId, resumePath: path, config, hiddenMcp, browserIdleTimeoutMs, postBroker, defaultsStore, spawnProcess, signalProcessGroup, now, uuid, diagnose });
           } catch { throw new HttpError(502, "spawn_failed", "failed to start conversation child; source is unchanged"); }
           child.conversationLocked = true;
@@ -2624,6 +2688,7 @@ export function createRuntime(runtimeConfig, dependencies = {}) {
             preparing.delete(child);
             creating.delete(reservation);
           });
+          if (child.resources) await awaitPlacement(child);
           const initial = await readSnapshot(child);
           if (initial.nativeSessionId !== nativeId || !isDeepStrictEqual(initial.branch.slice(0, prefix.length), prefix)) {
             throw new HttpError(409, "conversation_changed", "child did not load the requested conversation identity and prefix");

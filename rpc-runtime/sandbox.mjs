@@ -112,7 +112,7 @@ function canonical(path, label) {
 }
 
 function restricted(path, label) {
-  if (broadPaths.has(path) || overlaps(path, SANDBOX_OUTPUT_PATH) || overlaps(path, forwardedAgentSocket) || overlaps(path, "/home/agent/.ssh") || overlaps(path, managedGitConfig) || path.startsWith(`${managedGitConfig}.`) || overlaps(path, seedDir) || configNames.some((name) => overlaps(path, `${agentHome}/${name}`) || path.startsWith(`${agentHome}/${name}.`)) || ["/proc", "/dev", "/sys", "/etc", "/nix", "/usr", "/bin", "/sbin", "/lib", "/lib64"].some((root) => contains(root, path))) {
+  if (broadPaths.has(path) || overlaps(path, "/run/agentbox-resources") || overlaps(path, SANDBOX_OUTPUT_PATH) || overlaps(path, forwardedAgentSocket) || overlaps(path, "/home/agent/.ssh") || overlaps(path, managedGitConfig) || path.startsWith(`${managedGitConfig}.`) || overlaps(path, seedDir) || configNames.some((name) => overlaps(path, `${agentHome}/${name}`) || path.startsWith(`${agentHome}/${name}.`)) || ["/proc", "/dev", "/sys", "/etc", "/nix", "/usr", "/bin", "/sbin", "/lib", "/lib64"].some((root) => contains(root, path))) {
     throw new Error(`sandbox ${label} is too broad or reserved: ${path}`);
   }
 }

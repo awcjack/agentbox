@@ -29,6 +29,7 @@ function openIndex(root) {
       summary TEXT, UNIQUE(scope,id));
     CREATE TABLE IF NOT EXISTS generations (scope TEXT PRIMARY KEY, epoch TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS activity (id TEXT PRIMARY KEY, opened INTEGER, pinned INTEGER DEFAULT 0);
+    CREATE TABLE IF NOT EXISTS resources (id TEXT PRIMARY KEY, preset TEXT);
     CREATE TABLE IF NOT EXISTS live (id TEXT PRIMARY KEY, profile TEXT NOT NULL, scope TEXT NOT NULL, processId TEXT NOT NULL);`);
   return db;
 }
@@ -77,11 +78,20 @@ export function createHistorySync(root, now) {
     });
   }
 
+  // A stored NULL is an explicit Shared choice, distinct from no choice yet.
+  function resourcePreset(id) {
+    return database().prepare("SELECT preset FROM resources WHERE id=?").get(id.toLowerCase())?.preset;
+  }
+  function saveResourcePreset(id, preset) {
+    database().prepare("INSERT OR REPLACE INTO resources(id,preset) VALUES (?,?)").run(id.toLowerCase(), preset);
+  }
+
   function forget(profile, name, id) {
     const scope = scopeFor(profile, name);
     for (const scan of scans.values()) scan.removed.add(id);
     transaction(db => {
       db.prepare("DELETE FROM activity WHERE id=?").run(id.toLowerCase());
+      db.prepare("DELETE FROM resources WHERE id=?").run(id.toLowerCase());
       // Also clear stale title caches from previous profile/discovery scopes.
       const put = db.prepare("INSERT OR REPLACE INTO catalog(scope,id,summary) VALUES (?,?,NULL)");
       const scopes = db.prepare("SELECT scope FROM catalog WHERE id=? AND summary IS NOT NULL").all(id);
@@ -146,7 +156,7 @@ export function createHistorySync(root, now) {
     return { profile: name, cursor: `${epoch}.${latest}`, reset, sessions, deleted };
   }
 
-  return { activity, mark, forget, sync, scan, liveSessions, saveLiveSessions, close: () => connection?.close() };
+  return { activity, mark, forget, sync, scan, resourcePreset, saveResourcePreset, liveSessions, saveLiveSessions, close: () => connection?.close() };
 }
 
 export function retentionAction(session, policy, now) {

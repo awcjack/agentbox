@@ -422,6 +422,10 @@ async function fixture(t, customConfig = config(), options = {}) {
     const child = new FakeChild(spawnOptions.stdio[3] === "pipe");
     if (spawnOptions.stdio[4] === "pipe") child.stdio[4] = new PassThrough();
     if (spawnOptions.stdio[7] === "pipe") child.stdio[7] = new PassThrough();
+    if (spawnOptions.stdio[8] === "pipe") {
+      child.pid = 4000 + children.length;
+      child.stdio[8] = new PassThrough();
+    }
     if (spawnOptions.stdio[5] === "pipe") [child.stdio[5], child.postPeer] = browserDuplexPair();
     if (spawnOptions.stdio[6] === "pipe") [child.stdio[6], child.defaultsPeer] = browserDuplexPair();
     if (child.browserPeer && options.browserHandler) serveBrowserChannel(child.browserPeer, options.browserHandler);
@@ -439,6 +443,7 @@ async function fixture(t, customConfig = config(), options = {}) {
     now: options.now,
     randomUUID: options.randomUUID,
     realpath: options.realpath ?? (() => "/nix/store/00000000000000000000000000000000-pi/bin/pi"),
+    requestResources: options.requestResources,
     signalProcessGroup: options.signalProcessGroup,
     diagnostics: options.diagnostics,
     defaultsStore: options.defaultsStore,
@@ -1051,6 +1056,60 @@ async function createSession(baseUrl, body = { profile: "default" }) {
   assert.equal(result.response.status, 201);
   return result.body.session.id;
 }
+
+test("session resources gate launch, preserve choices on resume, and never leak Cargo defaults", { skip: process.platform !== "linux" }, async t => {
+  const root = await mkdtemp(join(tmpdir(), "pi-cgroups-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const cwd = join(root, "project");
+  await mkdir(cwd);
+  const rust = { memoryHigh: 8 * 2 ** 30, memoryMax: 12 * 2 ** 30, cpuLimit: 2, cargoJobs: 2, cargoDebug: 0 };
+  const cfg = config({ profiles: { default: { cwd, sessionDir: join(root, "sessions") } },
+    sandbox: { enable: true, executable: "/bin/bwrap" }, resourcePresets: { rust }, resourceDefaults: { default: "rust" } });
+  assert.throws(() => normalizeConfig(config({ resourcePresets: { rust } })), /sandbox/);
+  assert.throws(() => normalizeConfig(config({ resourcePresets: { rust: { ...rust, memoryMax: 1 } } })), /preset/);
+  const calls = [];
+  let failing = false;
+  const f = await fixture(t, cfg, { realpath: sandboxRealpath, signalProcessGroup(pid, signal) { f.children[pid - 4000].kill(signal); },
+    async requestResources(req) {
+      calls.push(req);
+      if (failing) throw new Error("unavailable");
+      return { currentBytes: 1234, peakBytes: 2345, oomKills: 1 };
+    } });
+  const profiles = (await request(f.baseUrl, "/v1/profiles")).body;
+  assert.deepEqual(profiles.resourcePresets, [{ name: "rust", ...rust }]);
+  assert.deepEqual(profiles.resourceDefaults, { default: "rust" });
+  const post = body => request(f.baseUrl, "/v1/sessions", { method: "POST", body });
+  assert.equal((await post({ resourcePreset: "__proto__" })).response.status, 400);
+  assert.equal(f.spawns.length, 0);
+  const id = await createSession(f.baseUrl);
+  assert.equal(calls[0].action, "join");
+  assert.equal(calls[0].pid, 4000);
+  assert.deepEqual(calls[0].preset, rust);
+  assert.ok(f.spawns[0].args.includes(SANDBOX_STORE_EXECUTABLE));
+  const env = f.spawns[0].options.env;
+  assert.equal(env.CARGO_BUILD_JOBS, "2");
+  assert.equal(env.CARGO_PROFILE_DEV_DEBUG, "0");
+  assert.equal(env.CARGO_PROFILE_TEST_DEBUG, "0");
+  const path = `/v1/sessions/${id}/resources`;
+  const update = body => request(f.baseUrl, path, { method: "PUT", body });
+  assert.equal((await request(f.baseUrl, path)).body.oomKills, 1);
+  assert.equal((await update({ resourcePreset: null, pid: 1 })).response.status, 400);
+  assert.equal((await update({ resourcePreset: "missing" })).response.status, 400);
+  const changed = await update({ resourcePreset: null });
+  assert.equal(changed.body.resourcePreset, null);
+  assert.equal(changed.body.launchPreset, "rust");
+  assert.equal(calls.at(-1).group, calls[0].group);
+  assert.equal(calls.at(-1).action, "set");
+  f.children[0].kill("SIGTERM");
+  await createSession(f.baseUrl, { resume: id });
+  assert.equal(calls.at(-1).name, null);
+  assert.notEqual(calls.at(-1).group, calls[0].group);
+  assert.equal(f.spawns[1].options.env.CARGO_BUILD_JOBS, undefined);
+  failing = true;
+  assert.equal((await post({ resourcePreset: "rust" })).response.status, 503);
+  assert.ok(f.children[2].stdio[8].destroyed);
+  assert.equal((await request(f.baseUrl, "/v1/sessions")).body.sessions.length, 2);
+});
 
 test("project MCP visibility persists and only affects future Pi processes in that project", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "pi-project-mcp-"));
