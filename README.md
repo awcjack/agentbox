@@ -279,7 +279,9 @@ Open the sign-in URL in your browser; the extension polls Cursor to complete
 login, so no callback port or host Cursor credentials need to be mounted into
 the container. Credentials persist in Pi's existing `~/.pi/agent/auth.json`.
 Select an available model with `/model cursor/<id>`. `/cursor.usage` shows plan
-usage, and `/cursor.doctor` shows provider diagnostics.
+usage, and `/cursor.doctor` shows provider diagnostics. In sandboxed Pi RPC,
+the first model-list request with an empty Cursor cache waits for live discovery.
+Use the sidebar **Refresh** to retry if discovery failed or timed out.
 
 This is an unofficial integration using Cursor's reverse-engineered protocol;
 Cursor can change it independently. Available models and usage limits depend on
@@ -504,8 +506,13 @@ existing `openai-codex` login. Use interactive `/login` and `/logout` for the
 work alias, not the wrapper's extension-free `pi auth` command. If a running
 Pi RPC conversation reports `refresh_token_reused`, sign in again for that
 same account in Pi Agent, then retry the message in the original conversation.
-Sandboxed Codex requests use the supervisor's current login and persist refreshes
-under the same lock as Pi Agent.
+
+Sandboxed Pi RPC sessions and their subagents use the supervisor's current
+login for **all built-in Pi OAuth providers**, Codex Work and Cursor. No
+per-provider setup is needed. The supervisor persists refreshes under the same
+lock as Pi Agent. This works for accounts already signed in when the process
+started. For a first login, start a new process or reopen saved history. API
+keys and custom extension providers are not synchronized.
 
 Before CLI/default/session model resolution, the work extension refreshes the
 **complete published OpenAI and Codex catalogs** from pi.dev, then mirrors the

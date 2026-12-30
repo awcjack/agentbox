@@ -313,15 +313,19 @@ their own permissions; this sandbox cannot restrict a remote tool's filesystem o
 database access.
 
 Authentication, settings, and models are seeded from the agent's existing files
-into **private writable copies**. For existing `codex-work` and `openai-codex`
-OAuth logins, packaged Pi resolves each request through the supervisor, including
-in delegated tasks. After `/login` for the affected account in Pi Agent, retry
-in the same RPC conversation. The supervisor uses Pi's shared login-file lock to
-persist token rotations. The socket only accepts these two provider names and
-returns access and expiry, never a refresh token or a file-write operation.
+into **private writable copies**. For existing OAuth logins, packaged Pi and
+delegated tasks use the supervisor's current login. After `/login` for the
+affected account in Pi Agent, retry in the same conversation. A first login
+not present in the startup copy requires a new process. The supervisor uses
+Pi's shared login-file lock to persist rotations. The socket (historically
+`PI_RPC_CODEX_AUTH_SOCKET`) accepts a provider ID only. The supervisor derives
+the allowed providers from the packaged SDK's built-in OAuth providers, plus
+`codex-work` and `cursor`. It returns access and expiry and, for GitHub Copilot,
+the enterprise domain needed for API routing. It never returns refresh tokens,
+executes project extensions, runs API-key commands or accepts file writes.
 
-Other providers still refresh private copies; those changes disappear on exit
-and rotating refresh tokens can require re-authentication. The startup copies
+API keys, environment credentials and other extension providers are not
+synchronized. Changes to private copies disappear on exit. The startup copies
 remain readable by the process. Networking is inherited, not filtered: this is
 not a credential-confidentiality or network-exfiltration boundary.
 
