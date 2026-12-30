@@ -1337,9 +1337,7 @@ function openContextPane(path) {
   if (!path || !current) return;
   closeContextPane();
   const messages = visibleMessages(current.record.messages, current.partial);
-  const results = new Map(current.tools);
-  for (const message of messages) if (message.role === "toolResult") results.set(message.toolCallId, message);
-  const preview = findFilePreview(messages, results, path);
+  const preview = findFilePreview(messages, current.tools, path);
   const pane = $("context-pane");
   const body = $("context-pane-body");
   pane.dataset.mode = "file";
@@ -1350,8 +1348,10 @@ function openContextPane(path) {
   body.replaceChildren();
   contextText = preview?.text ?? null;
   $("copy-context-file").hidden = contextText === null;
-  if (!preview?.text) {
+  if (!preview) {
     body.append(element("p", "context-pane-empty", "No transcript content is available for this path yet. Open a matching read/write/edit tool result, or wait for the agent to finish writing it."));
+  } else if (!preview.text) {
+    body.append(element("p", "context-pane-empty", preview.source === "edit" ? "This edit only removed text." : "This file is empty."));
   } else if (isMarkdownPath(preview.path)) {
     body.append(renderMarkdown(preview.text));
   } else {

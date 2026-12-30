@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import vm from "node:vm";
 import { isMediaPreviewPath } from "./file-preview.mjs";
+import { findFilePreview } from "./context-pane.mjs";
 
 const source = readFileSync(new URL("./app.mjs", import.meta.url), "utf8");
 function harness() {
@@ -152,6 +153,27 @@ test("Edited files only read workspace media on click in the owning, eligible se
   pdf.click();
   assert.equal(h.contextRevision, revision, "a stale row cannot replace the current pane");
   assert.equal(reads.length, 2);
+});
+
+test("clicking a bulk edit row previews the selected replacement without a workspace read", () => {
+  const { h, node, session } = harness();
+  const ctx = session("a"); h.current = ctx;
+  h.findFilePreview = findFilePreview;
+  h.visibleMessages = messages => messages;
+  h.downloadWorkspaceFile = () => assert.fail("text previews must stay in the transcript");
+  const files = [
+    { path: "a.txt", edits: [{ oldText: "old", newText: "new" }] },
+    { path: "b.txt", edits: [{ oldText: "removed", newText: "" }] },
+  ];
+  ctx.record.messages = [
+    { role: "assistant", content: [{ type: "toolCall", name: "bulk_edit", id: "batch", arguments: { files } }] },
+    { role: "toolResult", toolCallId: "batch", details: { files: files.map(({ path }) => ({ path, status: "completed" })) } },
+  ];
+  h.fileChangeRow(ctx, files[0]).children[0].click();
+  assert.equal(node("context-pane-body").children[0].textContent, "new");
+  assert.equal(h.contextText, "new");
+  h.fileChangeRow(ctx, files[1]).children[0].click();
+  assert.equal(node("context-pane-body").children[0].textContent, "This edit only removed text.");
 });
 
 test("pending restoration survives rapid switches, waits for readiness, and never retakes control", () => {

@@ -1,23 +1,9 @@
 // Resolve a file path to preview text from transcript tool calls/results.
 // Prefers the latest successful write/edit/read that mentions the path.
 
-import { parseToolArgs } from "./file-changes.mjs";
+import { fileToolEntries, writeText } from "./file-changes.mjs";
 
 const PREVIEW_TOOLS = new Set(["write", "edit", "read", "apply_patch", "patch"]);
-const PATH_KEYS = ["path", "file_path", "filePath", "notebook_path"];
-
-function toolName(call, result) {
-  return String(call?.name || result?.toolName || "").trim().toLowerCase();
-}
-
-function pathOf(args) {
-  if (!args) return "";
-  for (const key of PATH_KEYS) {
-    const value = args[key];
-    if (typeof value === "string" && value.trim()) return value.trim();
-  }
-  return "";
-}
 
 function samePath(left, right) {
   if (!left || !right) return false;
@@ -25,16 +11,9 @@ function samePath(left, right) {
 }
 
 function resultText(result) {
-  if (!result) return "";
-  if (typeof result.content === "string") return result.content;
-  const blocks = Array.isArray(result.content) ? result.content : [];
-  return blocks.filter((block) => block?.type === "text" && block.text).map((block) => block.text).join("\n");
-}
-
-function writeText(args) {
-  if (typeof args?.content === "string") return args.content;
-  if (typeof args?.contents === "string") return args.contents;
-  return "";
+  if (typeof result?.content === "string") return result.content || null;
+  const blocks = Array.isArray(result?.content) ? result.content : [];
+  return blocks.filter((block) => block?.type === "text" && block.text).map((block) => block.text).join("\n") || null;
 }
 
 function editText(args) {
@@ -45,7 +24,7 @@ function editText(args) {
       return edits.length === 1 ? String(next) : `--- edit ${index + 1} ---\n${next}`;
     }).join("\n\n");
   }
-  return String(args?.newText ?? args?.new_string ?? "");
+  return args?.newText ?? args?.new_string ?? args?.newString ?? null;
 }
 
 export function isMarkdownPath(path) {
@@ -68,38 +47,40 @@ export function pathBreadcrumb(path) {
 /** @returns {{ path: string, text: string, source: string } | null} */
 export function findFilePreview(messages, resultsMap, targetPath) {
   if (!targetPath) return null;
-  const results = resultsMap instanceof Map ? resultsMap : new Map();
+  const results = new Map(resultsMap instanceof Map ? resultsMap : []);
+  for (const message of messages || []) {
+    if (message?.role === "toolResult" && message.toolCallId != null) results.set(message.toolCallId, message);
+  }
+  const seen = new Set();
   let best = null;
+
+  function consider(call, outcome) {
+    for (const { name, path, args, result } of fileToolEntries(call, outcome)) {
+      if (!PREVIEW_TOOLS.has(name) || !samePath(path, targetPath)) continue;
+      // A batch can contain both a.md and docs/a.md. Only fall back to a
+      // suffix match when there is no exact path in the transcript.
+      if (best?.path === targetPath && path !== targetPath) continue;
+      const replacement = name === "write" ? writeText(args) : name === "edit" ? editText(args) : null;
+      const text = replacement ?? resultText(result);
+      if (typeof text !== "string") continue;
+      best = { path, text, source: name };
+    }
+  }
 
   for (const message of messages || []) {
     if (message?.role === "toolResult") {
-      const name = toolName(null, message);
-      if (!PREVIEW_TOOLS.has(name) || message.isError) continue;
-      const args = parseToolArgs({ arguments: message.args }, message);
-      const path = pathOf(args);
-      if (!samePath(path, targetPath)) continue;
-      const text = resultText(message) || (name === "write" ? writeText(args) : name === "edit" ? editText(args) : "");
-      if (!text) continue;
-      best = { path: path || targetPath, text, source: name };
+      if (message.toolCallId == null || !seen.has(message.toolCallId)) consider(null, message);
+      if (message.toolCallId != null) seen.add(message.toolCallId);
       continue;
     }
     const content = Array.isArray(message?.content) ? message.content : [];
     for (const block of content) {
       if (block?.type !== "toolCall") continue;
-      const name = toolName(block);
-      if (!PREVIEW_TOOLS.has(name)) continue;
-      const result = results.get(block.id);
-      if (result?.isError) continue;
-      const args = parseToolArgs(block, result);
-      const path = pathOf(args);
-      if (!samePath(path, targetPath)) continue;
-      let text = "";
-      if (name === "write") text = writeText(args) || resultText(result);
-      else if (name === "edit") text = editText(args) || resultText(result);
-      else text = resultText(result);
-      if (!text) continue;
-      best = { path: path || targetPath, text, source: name };
+      seen.add(block.id);
+      consider(block, results.get(block.id));
     }
   }
+  // Like the Edited files card, include live results before history refreshes.
+  for (const [id, result] of results) if (!seen.has(id)) consider(null, result);
   return best;
 }
