@@ -1,5 +1,7 @@
 import assert from "node:assert/strict"
 import net from "node:net"
+import { execFile } from "node:child_process"
+import { promisify } from "node:util"
 import { randomUUID } from "node:crypto"
 import { mkdtempSync, mkdirSync, existsSync, writeFileSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
@@ -13,7 +15,7 @@ const { loadExtensions } = await load(join(piDir, "dist/core/extensions/loader.j
 const { createEventBus } = await load(join(piDir, "dist/core/event-bus.js"))
 const { createPostBroker } = await load(join(rpcDir, "post-broker.mjs"))
 const { PostClient, createPostRelay } = await load(join(rpcDir, "post-client.mjs"))
-const { main: cli } = await load(join(rpcDir, "post-cli.mjs"))
+const cli = (env = process.env) => promisify(execFile)(process.execPath, [join(postDir, "bin/pi-post.mjs"), "whoami"], { env, timeout: 5000 })
 const { isArchived } = await load(join(postDir, "src/archive.mjs"))
 const base = mkdtempSync(join(tmpdir(), "pi-post-extension-test-"))
 const dir = join(base, "sessions"); mkdirSync(dir)
@@ -41,7 +43,7 @@ async function start(name: string, options: { stage?: boolean, inbound?: string,
   process.env.PI_POST_RESUME = options.stage ? "stage" : "wake"
   process.env.PI_POST_INBOUND = options.inbound ?? "accept"
   const events = createEventBus()
-  const { extensions, errors, runtime } = await loadExtensions([join(postDir, existsSync(join(postDir, "extensions/pi-post.ts")) ? "extensions/pi-post.ts" : "extensions/pi-post-broker.ts")], base, events)
+  const { extensions, errors, runtime } = await loadExtensions([join(postDir, "extensions/pi-post.ts")], base, events)
   assert.deepEqual(errors, [])
   const extension = extensions[0], messages: any[] = [], notices: string[] = []
   runtime.getSessionName = () => name
@@ -75,7 +77,9 @@ try {
   }))
   assert.deepEqual(resolved, { sameMain: true, addresses: [(await parent.request("list")).selfAddress] })
   assert.match((await s.tool("list_sessions", {})).content[0].text, /supervisor.*live/)
-  assert.equal(await cli(["whoami"]), s.record.address, "shell CLI authenticates as extension, not supervisor")
+  assert.equal((await cli()).stdout.trim(), s.record.address, "shell CLI authenticates as extension, not supervisor")
+  await assert.rejects(cli({ ...process.env, PI_POST_BROKER_SOCKET: "" }), /broker request failed/)
+  await assert.rejects(cli({ ...process.env, PI_POST_BROKER_SOCKET: join(base, "missing.sock") }), /broker request failed/)
   await s.tool("send_message", { to: "supervisor", body: "extension finding" })
   assert.equal((await parent.request("poll")).messages[0].from.address, s.record.address)
   await s.extension.commands.get("inbox").handler("", s.ctx)

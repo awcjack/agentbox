@@ -22,7 +22,6 @@ stdenvNoCC.mkDerivation (finalAttrs: {
     ./patches/pi-post-session-roots.patch
     ./patches/pi-post-archived-sessions.patch
     ./patches/pi-post-message-rate-limit.patch
-    ./patches/pi-post-broker.patch
   ];
   dontBuild = true;
 
@@ -31,6 +30,13 @@ stdenvNoCC.mkDerivation (finalAttrs: {
     mkdir -p $out/share/pi-post $out/bin
     cp -R extensions src bin package.json LICENSE $out/share/pi-post/
     mkdir -p $out/share/pi-post/rpc-runtime
+    # Keep both public entry points (including the upstream CLI shim target)
+    # routed through Agentbox. Only the wrappers select the legacy transport.
+    mv $out/share/pi-post/extensions/pi-post.ts $out/share/pi-post/src/pi-post-legacy.ts
+    mv $out/share/pi-post/bin/pi-post.mjs $out/share/pi-post/bin/pi-post-legacy.mjs
+    cp ${./extensions/pi-post.ts} $out/share/pi-post/extensions/pi-post.ts
+    cp ${./extensions/pi-post-archive.mjs} $out/share/pi-post/src/archive.mjs
+    install -m755 ${./extensions/pi-post-cli.mjs} $out/share/pi-post/bin/pi-post.mjs
     cp ${./extensions/pi-post-broker.ts} $out/share/pi-post/extensions/pi-post-broker.ts
     cp ${./rpc-runtime/post-client.mjs} $out/share/pi-post/rpc-runtime/post-client.mjs
     cp ${./rpc-runtime/post-cli.mjs} $out/share/pi-post/rpc-runtime/post-cli.mjs

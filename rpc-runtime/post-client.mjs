@@ -54,6 +54,11 @@ export class PostClient {
     this.pending.clear();
   }
 }
+// Even an empty or invalid setting selects broker mode (fail closed).
+export function brokerConfigured(env = process.env) {
+  return env.PI_POST_BROKER_FD !== undefined || env.PI_POST_BROKER_SOCKET !== undefined;
+}
+
 export function connectBroker(env = process.env) {
   // A child must use its scoped relay, not a supervisor descriptor.
   if (env.PI_POST_BROKER_SOCKET) return new PostClient(net.createConnection(env.PI_POST_BROKER_SOCKET));
