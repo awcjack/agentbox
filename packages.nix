@@ -372,6 +372,7 @@ in
       '';
     in
     pkgs.runCommand "pi-rpc-runtime-test" { nativeBuildInputs = [ pkgs.nodejs_22 ]; } ''
+      ${pkgs.python3}/bin/python3 -B ${./tests/pi-resources.py} ${./scripts/pi-resources.py}
       tests=(${testSource}/browser-config.test.mjs ${testSource}/test/*.test.mjs)
       for test in ${testSource}/web/*.test.mjs; do
         [ ! -f "$test" ] || tests+=("$test")

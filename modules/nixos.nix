@@ -263,6 +263,7 @@ let
     // lib.optionalAttrs (cfg.settings.piRpcApi.autoDiscoverProfiles.allowedCommands != null) {
       allowedCommands = cfg.settings.piRpcApi.autoDiscoverProfiles.allowedCommands;
     };
+    inherit (cfg.settings.piRpcApi) resourcePresets resourceDefaults;
     restoreSessions = cfg.settings.piRpcApi.restoreSessions;
     limits = cfg.settings.piRpcApi.limits;
     retention = cfg.settings.piRpcApi.retention;
@@ -372,7 +373,10 @@ let
 
 in
 {
-  imports = [ ./common-options.nix ];
+  imports = [
+    ./common-options.nix
+    ./pi-resources.nix
+  ];
 
   options.services.agentbox = {
     enable = lib.mkEnableOption "Agentbox AI Coding Agent Sandbox";
