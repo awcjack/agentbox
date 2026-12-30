@@ -244,11 +244,17 @@ their own permissions; this sandbox cannot restrict a remote tool's filesystem o
 database access.
 
 Authentication, settings, and models are seeded from the agent's existing files
-into **private writable copies**. Lock files and OAuth refreshes work within a
-session, but these changes disappear on exit; rotating refresh tokens can make
-the original credentials stale and require re-authentication. Credentials remain
-readable by the process. Networking is inherited, not filtered: this is not a
-credential-confidentiality or network-exfiltration boundary.
+into **private writable copies**. For existing `codex-work` and `openai-codex`
+OAuth logins, packaged Pi resolves each request through the supervisor, including
+in delegated tasks. After `/login` for the affected account in Pi Agent, retry
+in the same RPC conversation. The supervisor uses Pi's shared login-file lock to
+persist token rotations. The socket only accepts these two provider names and
+returns access and expiry, never a refresh token or a file-write operation.
+
+Other providers still refresh private copies; those changes disappear on exit
+and rotating refresh tokens can require re-authentication. The startup copies
+remain readable by the process. Networking is inherited, not filtered: this is
+not a credential-confidentiality or network-exfiltration boundary.
 
 Bubblewrap requires Linux user namespaces and compatible outer-container seccomp,
 AppArmor, and kernel settings. Docker's default policy and Agentbox's narrow

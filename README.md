@@ -493,7 +493,11 @@ login is also available. Select `/model openai-codex/gpt-6-sol` or
 `/model codex-work/gpt-6-sol` (or another model from `/model`). The work alias has its
 own stored login and native OAuth refresh; it neither replaces nor copies the
 existing `openai-codex` login. Use interactive `/login` and `/logout` for the
-work alias, not the wrapper's extension-free `pi auth` command.
+work alias, not the wrapper's extension-free `pi auth` command. If a running
+Pi RPC conversation reports `refresh_token_reused`, sign in again for that
+same account in Pi Agent, then retry the message in the original conversation.
+Sandboxed Codex requests use the supervisor's current login and persist refreshes
+under the same lock as Pi Agent.
 
 Before CLI/default/session model resolution, the work extension refreshes the
 **complete published OpenAI and Codex catalogs** from pi.dev, then mirrors the
