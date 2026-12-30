@@ -19,7 +19,10 @@ async function state(args, updateCatalog, command) {
     "--no-extensions", "-e", extension, "--no-skills", "--no-prompt-templates",
     "--no-themes", "--no-context-files", "--no-tools", ...args], {
     cwd: directory, env: { PATH: process.env.PATH, HOME: directory,
-      PI_CODING_AGENT_DIR: directory, PI_OFFLINE: "1", PI_TELEMETRY: "0" },
+      PI_CODING_AGENT_DIR: directory, PI_OFFLINE: "1", PI_TELEMETRY: "0",
+      // Exercise both managed provider registrations. Reading catalogs and
+      // restoring a selection must not require a working login socket.
+      PI_AGENTBOX_RPC: "1", PI_RPC_CODEX_AUTH_SOCKET: join(directory, "unused.sock") },
     stdio: ["pipe", "pipe", "pipe"],
   });
   let output = "", stderr = "", timer, initialState, initialModels, awaitingRefresh = false;

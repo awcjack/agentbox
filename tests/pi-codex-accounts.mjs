@@ -16,6 +16,8 @@ const { getOpenAICodexWebSocketDebugStats } = await load("node_modules/@earendil
 const { ModelRuntime } = await load("dist/core/model-runtime.js");
 const { ModelRegistry } = await load("dist/core/model-registry.js");
 const { InMemoryCodingAgentModelsStore } = await load("dist/core/models-store.js");
+// This test starts in standalone mode even when launched inside an RPC sandbox.
+delete process.env.PI_RPC_CODEX_AUTH_SOCKET;
 const extension = new URL("../extensions/pi-codex-accounts.ts", import.meta.url).pathname;
 const loaded = await loadExtensions([extension], process.cwd());
 assert.deepEqual(loaded.errors, []);
@@ -306,7 +308,7 @@ try {
   const dir = await mkdtemp(join(tmpdir(), "pi-login-"));
   const path = join(dir, "auth.json");
   const cli = AuthStorage.create(path);
-  const bridge = await serveCodexAuth(codexResolver(root, path));
+  let bridge = await serveCodexAuth(codexResolver(root, path));
   const stale = credential("spent", 0);
   const attempts = [];
   globalThis.fetch = async (url, init) => {
@@ -320,30 +322,44 @@ try {
   process.env.PI_AGENTBOX_RPC = "1";
   process.env.PI_RPC_CODEX_AUTH_SOCKET = bridge.path;
   try {
+    const rpc = await loadExtensions([extension], dir);
+    assert.deepEqual(rpc.errors, []);
+    const providers = rpc.runtime.pendingNativeProviderRegistrations.map(({ provider }) => provider);
+    assert.deepEqual(providers.map(p => p.id).sort(), ["codex-work", "openai-codex"]);
+    assert.equal(providers.find(p => p.id === native.id).refreshModelsAuth, "public");
+    // Authentication belongs to the registered providers, not a global patch.
+    delete process.env.PI_RPC_CODEX_AUTH_SOCKET;
+    const sandbox = ai.createModels({ credentials });
+    for (const provider of providers) sandbox.setProvider(provider);
     await cli.modify(native.id, async () => credential("current-personal"));
     await cli.modify("codex-work", async () => stale);
     await credentials.modify("codex-work", async () => stale);
-    const workAuth = () => models.getAuth("codex-work");
+    const workAuth = () => sandbox.getAuth("codex-work");
     await assert.rejects(workAuth(), /codex-work.*login/);
     await cli.modify("codex-work", async () => credential("work"));
     assert.equal((await workAuth()).auth.apiKey, token("work"));
-    assert.equal((await models.getAuth(native.id)).auth.apiKey, token("current-personal"));
+    assert.equal((await sandbox.getAuth(native.id)).auth.apiKey, token("current-personal"));
+    await cli.modify("codex-work", async () => credential("another-login"));
+    assert.equal((await workAuth()).auth.apiKey, token("another-login"), "even a valid private token must not mask re-login");
     await cli.modify("codex-work", async () => credential("work", 0));
     for (const result of await Promise.all([workAuth(), workAuth()])) {
       assert.equal(result.auth.apiKey, token("work", "rotated"));
     }
     assert.equal((await cli.read("codex-work")).refresh, "next-work");
-    assert.deepEqual(await credentials.read("codex-work"), stale);
+    assert.equal((await credentials.read("codex-work")).refresh, "", "no rotated refresh token in private storage");
     await cli.delete("codex-work");
     await assert.rejects(workAuth(), /codex-work.*login/);
-    process.env.PI_RPC_CODEX_AUTH_SOCKET = join(dir, "missing.sock");
+    await bridge.close();
+    bridge = undefined;
+    await credentials.modify("codex-work", async () => stale);
     await assert.rejects(workAuth(), /codex-work.*login/);
+    for (const handler of rpc.extensions[0].handlers.get("session_shutdown")) await handler({}, {});
     assert.deepEqual(attempts, ["refresh-spent", "refresh-work"], "never refresh the sandbox copy as a fallback");
     console.log("Running RPC Codex: relogin, isolated accounts, serialized rotation and logout passed");
   } finally {
     delete process.env.PI_AGENTBOX_RPC;
     delete process.env.PI_RPC_CODEX_AUTH_SOCKET;
-    await bridge.close();
+    await bridge?.close();
     await rm(dir, { recursive: true, force: true });
   }
 } finally {

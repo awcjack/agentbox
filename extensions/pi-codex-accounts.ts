@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { withRpcLogin } from "./rpc-codex-auth.ts";
 import {
   cleanupSessionResources,
   InMemoryCredentialStore,
@@ -16,6 +17,7 @@ export default async function codexAccounts(pi: ExtensionAPI) {
   // Use Pi's loader-supported entrypoint, not a second bundled copy of pi-ai.
   const native = builtinProviders().find((provider) => provider.id === "openai-codex");
   if (!native) throw new Error("This Pi build has no native OpenAI Codex provider");
+  const socket = process.env.PI_AGENTBOX_RPC === "1" ? process.env.PI_RPC_CODEX_AUTH_SOCKET : undefined;
   const sessions = new Map<string, Set<string>>();
   const unregister = registerSessionResourceCleanup((sessionId) => {
     if (sessionId === undefined) {
@@ -92,7 +94,17 @@ export default async function codexAccounts(pi: ExtensionAPI) {
   });
   const initialModels = catalog.getProvider(native.id)?.getModels() ?? native.getModels();
   let getModels = () => initialModels;
-  const provider: Provider = {
+  if (socket) {
+    // A plain builtin lacks Pi's remote catalog. Obtain an unconfigured native
+    // provider so the real registry applies its own models.json exactly once.
+    const base = await ModelRuntime.create({
+      credentials: new InMemoryCredentialStore(), modelsPath: null, refreshOnCreate: false,
+    });
+    const personal = base.getProvider(native.id);
+    if (!personal) throw new Error("Missing native Codex catalog");
+    pi.registerProvider(withRpcLogin(personal, socket));
+  }
+  const work: Provider = {
     id,
     name: "Codex Work",
     baseUrl: native.baseUrl,
@@ -101,6 +113,7 @@ export default async function codexAccounts(pi: ExtensionAPI) {
     stream: adapt("stream"),
     streamSimple: adapt("streamSimple"),
   };
+  const provider = socket ? withRpcLogin(work, socket) : work;
   pi.registerProvider(provider);
   pi.on("session_start", (_event, ctx) => {
     // The runtime adds remote catalogs and models.json overlays to the builtin.
