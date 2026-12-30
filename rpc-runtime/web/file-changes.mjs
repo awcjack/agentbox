@@ -64,14 +64,20 @@ function editLineDelta(args) {
   return { added: 0, removed: 0 };
 }
 
-/** Return only confirmed batch entries; a parent error may still include completed files.
- * Nested tool events/details are deliberately not traversed: the batch owns its changes.
- */
-export function changesFromTool(call, result) {
+function singleFileEntry(name, call, result) {
+  if (result?.isError || (!WRITE_TOOLS.has(name) && name !== "read")) return null;
+  const args = parseToolArgs(call, result);
+  const path = firstPath(args);
+  return path ? { name, path, args, result } : null;
+}
+
+// Cards and previews must agree on which files completed. A failed batch may
+// include successful files, but its status text isn't any one file's content.
+export function fileToolEntries(call, result) {
   const name = toolName(call, result);
   if (name !== "bulk_edit" && name !== "bulk_write") {
-    const change = changeFromTool(call, result);
-    return change ? [change] : [];
+    const entry = singleFileEntry(name, call, result);
+    return entry ? [entry] : [];
   }
   const args = parseToolArgs(call, result);
   const outcomes = result?.details?.files;
@@ -80,26 +86,30 @@ export function changesFromTool(call, result) {
     const outcome = outcomes[index];
     if (!file || typeof file.path !== "string" || !file.path.trim()
       || outcome?.status !== "completed" || outcome.path !== file.path) return [];
-    const change = changeFromTool({ name: name === "bulk_write" ? "write" : "edit", arguments: file });
-    return change ? [change] : [];
+    return [{ name: name === "bulk_write" ? "write" : "edit", path: file.path.trim(), args: file }];
   });
+}
+
+export function changesFromTool(call, result) {
+  return fileToolEntries(call, result).map(changeFromEntry).filter(Boolean);
 }
 
 /** @returns {{ path: string, added: number, removed: number, op: string } | null} */
 export function changeFromTool(call, result) {
-  const name = toolName(call, result);
-  if (!WRITE_TOOLS.has(name)) return null;
-  if (result?.isError) return null;
-  const args = parseToolArgs(call, result);
-  const path = firstPath(args);
-  if (!path) return null;
+  const entry = singleFileEntry(toolName(call, result), call, result);
+  return entry && changeFromEntry(entry);
+}
 
+export function writeText(args) {
+  if (typeof args.content === "string") return args.content;
+  if (typeof args.contents === "string") return args.contents;
+  if (typeof args.new_string === "string") return args.new_string;
+  return null;
+}
+
+function changeFromEntry({ name, path, args }) {
   if (name === "write") {
-    const content = typeof args.content === "string" ? args.content
-      : typeof args.contents === "string" ? args.contents
-      : typeof args.new_string === "string" ? args.new_string
-      : "";
-    return { path, added: lineCount(content), removed: 0, op: "write" };
+    return { path, added: lineCount(writeText(args)), removed: 0, op: "write" };
   }
   if (name === "edit") {
     const delta = editLineDelta(args);
