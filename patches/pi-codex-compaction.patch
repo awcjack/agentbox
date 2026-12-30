@@ -157,30 +157,27 @@
 +			}
 +		}
  	}
-@@ -2972,5 +3020,15 @@
+@@ -2972,5 +3020,12 @@
  		// Resolve the request only when Pi summarizes itself: routing may call models or fail.
  		const request = await this._getSummarizationRequestAuth(model, signal);
-+		// Only adjust this compaction request, not the session or other summaries.
-+		const codexAstra =
-+			request.model.api === "openai-codex-responses" &&
-+			(request.model.provider === "openai-codex" || request.model.provider === "codex-work") &&
-+			request.model.id === "gpt-6.3-astra";
-+		const level = this.settingsManager.getSettings().compaction?.thinkingLevel ?? (codexAstra ? "low" : "inherit");
-+		const thinkingLevel =
-+			level !== "inherit" && getSupportedThinkingLevels(request.model).includes(level)
-+				? level
-+				: request.thinkingLevel;
++		let thinkingLevel = request.thinkingLevel;
++		await this._extensionRunner.emit({
++			type: "compaction_request", model: request.model,
++			setThinkingLevel(level) {
++				if (getSupportedThinkingLevels(request.model).includes(level)) thinkingLevel = level;
++			},
++		});
  		return compact(
  			preparation,
  			request.model,
-@@ -2979,5 +3037,5 @@
+@@ -2979,5 +3034,5 @@
  			customInstructions,
  			signal,
 -			request.thinkingLevel,
 +			thinkingLevel,
  			this.agent.streamFunction,
  			request.env,
-@@ -3352,6 +3410,14 @@
+@@ -3352,6 +3407,14 @@
  			const pathEntries = this.sessionManager.getBranch();
  			const preparation = prepareCompaction(pathEntries, settings);
  			if (!preparation) {
@@ -195,7 +192,7 @@
  				return false;
  			}
  
-@@ -3419,4 +3485,5 @@
+@@ -3419,4 +3482,5 @@
  			this.sessionManager.appendCompaction(summary, firstKeptEntryId, tokensBefore, details, fromExtension, usage);
 +			if (!fromExtension) this._fitCodexToolBatch(model, settings.reserveTokens);
  			const newEntries = this.sessionManager.getEntries();

@@ -13,6 +13,11 @@ const { convertToLlm } = await load("dist/core/messages.js");
 const { buildSessionProjection, SessionManager } = await load("dist/core/session-manager.js");
 const { AgentSession } = await load("dist/core/agent-session.js");
 const { SettingsManager } = await load("dist/core/settings-manager.js");
+const { loadExtensions } = await load("dist/core/extensions/loader.js");
+const extension = new URL("../extensions/pi-codex-accounts.ts", import.meta.url).pathname;
+const loaded = await loadExtensions([extension], process.cwd());
+assert.deepEqual(loaded.errors, []);
+const [compactionRequest] = loaded.extensions[0].handlers.get("compaction_request");
 const { createFileOps } = await load("dist/core/compaction/utils.js");
 const provider = openaiCodexProvider();
 const model = provider.getModels().find(({ id }) => id === "gpt-6.3-astra");
@@ -130,6 +135,12 @@ async function checkCompaction(selected, reason, configured, expected) {
   const levels = [];
   const session = Object.create(AgentSession.prototype);
   session.settingsManager = SettingsManager.inMemory({ compaction: { thinkingLevel: configured } });
+  loaded.runtime.getSettings = () => session.settingsManager.getSettings();
+  session._extensionRunner = { emit(event) {
+    assert.equal(event.type, "compaction_request");
+    assert.equal(event.model, selected);
+    return compactionRequest(event, {});
+  } };
   session._modelRuntime = { getAuth: async () => undefined };
   session.agent = {
     state: { model: selected, thinkingLevel: "high" },

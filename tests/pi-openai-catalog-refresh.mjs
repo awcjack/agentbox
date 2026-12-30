@@ -122,8 +122,15 @@ try {
   // Force Refresh bypasses the TTL and discovers arbitrary future IDs in both
   // catalogs; the work alias updates without its own login/catalog fetch.
   version = 2;
-  const refreshed = await registry.refresh({ providers, force: true, signal: AbortSignal.timeout(2_000) });
-  assert.equal(refreshed.errors.size, 0);
+  const [beforeList] = loaded.extensions[0].handlers.get("before_model_list");
+  const picker = { modelRegistry: { async refresh(options) {
+    assert.ok(options.signal instanceof AbortSignal);
+    const result = await registry.refresh({ ...options, providers });
+    assert.equal(result.errors.size, 0);
+  } } };
+  await beforeList({ refresh: false }, picker);
+  assert.equal(requests.length, 2, "ordinary picker reads respect the TTL");
+  await beforeList({ refresh: true }, picker);
   assert.equal(requests.length, 4);
   assertModels(2);
   for (const { provider, headers } of requests.slice(-2)) {

@@ -111,6 +111,7 @@ in
         cp ${./extensions/pi-openai-fast.ts} $out/extensions/pi-openai-fast.ts
         cp ${./extensions/pi-codex-accounts.ts} $out/extensions/pi-codex-accounts.ts
         cp ${./extensions/rpc-codex-auth.ts} $out/extensions/rpc-codex-auth.ts
+        cp ${./extensions/model-policy.ts} $out/extensions/model-policy.ts
       '';
     in
     pkgs.runCommand "pi-codex-accounts-test" { nativeBuildInputs = [ pkgs.nodejs_22 ]; } ''

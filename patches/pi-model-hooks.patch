@@ -1,0 +1,32 @@
+--- a/packages/coding-agent/src/modes/rpc/rpc-mode.ts
++++ b/packages/coding-agent/src/modes/rpc/rpc-mode.ts
+@@ -488,6 +488,7 @@
+ 			}
+ 
+ 			case "get_available_models": {
++				await session.extensionRunner.emit({ type: "before_model_list", refresh: command.refresh === true });
+ 				const models = session.modelRuntime.getAvailableSnapshot();
+ 				return success(id, "get_available_models", { models });
+ 			}
+--- a/packages/coding-agent/src/modes/rpc/rpc-types.ts
++++ b/packages/coding-agent/src/modes/rpc/rpc-types.ts
+@@ -32,7 +32,7 @@
+ 	// Model
+ 	| { id?: string; type: "set_model"; provider: string; modelId: string }
+ 	| { id?: string; type: "cycle_model" }
+-	| { id?: string; type: "get_available_models" }
++	| { id?: string; type: "get_available_models"; refresh?: boolean }
+ 
+ 	// Thinking
+ 	| { id?: string; type: "set_thinking_level"; level: ThinkingLevel }
+--- a/packages/coding-agent/src/core/extensions/types.ts
++++ b/packages/coding-agent/src/core/extensions/types.ts
+@@ -1454,2 +1454,4 @@
+ export type ExtensionEvent =
++	| { type: "before_model_list"; refresh: boolean }
++	| { type: "compaction_request"; model: Model<Api>; setThinkingLevel(level: ThinkingLevel): void }
+ 	| ProjectTrustEvent
+@@ -1671 +1673,3 @@
++	on(event: "before_model_list", handler: ExtensionHandler<Extract<ExtensionEvent, { type: "before_model_list" }>>): () => void;
++	on(event: "compaction_request", handler: ExtensionHandler<Extract<ExtensionEvent, { type: "compaction_request" }>>): () => void;
+ 	on(event: "project_trust", handler: ProjectTrustHandler): () => void;

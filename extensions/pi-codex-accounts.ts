@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { withRpcLogin } from "./rpc-codex-auth.ts";
+import { registerModelPolicy } from "./model-policy.ts";
 import {
   cleanupSessionResources,
   InMemoryCredentialStore,
@@ -17,6 +18,7 @@ export default async function codexAccounts(pi: ExtensionAPI) {
   // Use Pi's loader-supported entrypoint, not a second bundled copy of pi-ai.
   const native = builtinProviders().find((provider) => provider.id === "openai-codex");
   if (!native) throw new Error("This Pi build has no native OpenAI Codex provider");
+  registerModelPolicy(pi);
   const socket = process.env.PI_AGENTBOX_RPC === "1" ? process.env.PI_RPC_CODEX_AUTH_SOCKET : undefined;
   const sessions = new Map<string, Set<string>>();
   const unregister = registerSessionResourceCleanup((sessionId) => {

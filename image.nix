@@ -718,6 +718,7 @@ let
     cp ${./extensions/pi-approval.ts} $out/pi-approval.ts
     cp ${./extensions/pi-codex-accounts.ts} $out/pi-codex-accounts.ts
     cp ${./extensions/rpc-codex-auth.ts} $out/rpc-codex-auth.ts
+    cp ${./extensions/model-policy.ts} $out/model-policy.ts
     cp ${./extensions/pi-openai-fast.ts} $out/pi-openai-fast.ts
     ${lib.optionalString withBrowser ''
       cp ${./extensions/pi-browser.ts} $out/pi-browser.ts

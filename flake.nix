@@ -53,7 +53,7 @@
             # per-registration refreshes can otherwise race session restoration.
             patches = (old.patches or [ ]) ++ [
               ./patches/pi-startup-provider-refresh.patch
-              ./patches/pi-rpc-model-refresh.patch
+              ./patches/pi-model-hooks.patch
               ./patches/pi-rpc-context-window.patch
               ./patches/pi-public-openai-catalogs.patch
               ./patches/pi-codex-compaction.patch

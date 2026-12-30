@@ -1,2 +1,4 @@
 # Unified-diff context for an empty source line is a single space, including EOF.
 agent-browser-*.patch whitespace=-blank-at-eol,-blank-at-eof
+# Pi's TypeScript uses tabs, so diff context also produces a space before a tab.
+pi-*.patch whitespace=-blank-at-eol,-blank-at-eof,-space-before-tab
