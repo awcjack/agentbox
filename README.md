@@ -332,10 +332,18 @@ Agentbox's Pi instructions allow a main session and its child, sibling, and
 nested subagents to communicate and reply without asking for approval by
 default. Agents are instructed not to spam: no acknowledgment-only,
 standing-by, or progress-ping messages; prefer one message when coordination
-starts or finishes. Agentbox tightens pi-post's inbound loop guard (identical
-body within 30s dropped; at most 4 deliveries per sender per 60s) and adds
-outbound caps that fail `send_message` before deposit (8 messages per 60s,
-4 per target). Communication with an unrelated main session asks a human once
+starts or finishes.
+
+Pi Post counts **deliveries**, not your prompts or API calls. Sending one brief
+to two sessions costs two deliveries. A sender can send 8 in a rolling 60 seconds,
+at most 4 to any one recipient. For example, after four updates to B in 40 seconds,
+A can still message C, but another send to B fails until the first update is 60
+seconds old. The whole send is rejected if any recipient exceeds the limit.
+Sandboxed tasks share their main session's outbound budget. Independently, each
+receiver drops consecutive identical messages from the same sender within 30
+seconds and accepts at most 4 messages per sender per 60 seconds.
+
+Communication with an unrelated main session asks a human once
 per recipient in the current live sender session. The approval prompt explicitly
 authorizes further messages to those recipients; grants use resolved addresses,
 not mutable names or directory aliases. New recipients still require approval,
@@ -508,8 +516,8 @@ Agentbox patches Pi to batch startup provider registrations before one
 awaited catalog/auth refresh, preventing intermittent account fallback on resume
 and missing aliases in new-session model lists. The web model picker loads after
 startup synchronization, retries transient read failures, and reloads on Refresh
-or reconnect without restarting Pi. Agentbox also patches RPC catalog reads to
-refresh Pi's catalogs and authentication availability. Explicit Refresh bypasses
+or reconnect without restarting Pi. The managed extension refreshes Pi's catalogs
+and authentication availability before RPC lists models. Explicit Refresh bypasses
 the catalog freshness TTL; offline mode still forbids network access. You can also
 run `agentbox exec pi update --models` on the host to refresh cached metadata.
 Rebuild and redeploy the image to pick up the
