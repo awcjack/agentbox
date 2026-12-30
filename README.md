@@ -1053,6 +1053,10 @@ in localStorage until logout. It is never put in a URL. Allow the exact browser
 origin, including its scheme and port, even
 when the UI and API share an origin. Use TLS or a trusted VPN for remote access.
 
+On NixOS, [session resource presets](rpc-runtime/README.md#session-resource-presets-nixos)
+can cap one Pi process tree, including local Bash, Cargo and subagents, without
+changing project files. Select a preset at creation or under **Resources**.
+
 Profiles define workspace roots and persistent Pi session directories on the
 server. With `autoDiscoverProfiles.enable = true`, pi-rpc also turns each
 immediate child of `root` into a profile (`cwd=<root>/<name>`,

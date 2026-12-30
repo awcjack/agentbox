@@ -191,6 +191,75 @@ enabled servers are still connected and queried for their tool lists, and the
 preference cannot expose tools blocked by managed policy. It is not a network
 or credential isolation boundary.
 
+### Session resource presets (NixOS)
+
+Opt in on **system Docker** with the systemd cgroup driver, cgroup v2 CPU and
+memory controllers, private PID namespaces, a recent runc with `exec` fallback
+to the init leaf, and RPC filesystem sandboxing. Not for rootless Docker,
+user-namespace remapping, privileged containers, Podman or macOS. Example:
+
+```nix
+services.agentbox.settings.piRpcApi = {
+  enable = true;
+  sandbox.enable = true;
+  resourcePresets.rust = {
+    memoryHigh = 8 * 1024 * 1024 * 1024; # bytes, throttle/reclaim
+    memoryMax = 12 * 1024 * 1024 * 1024; # bytes, required
+    cpuLimit = 2; # whole cores of bandwidth
+    cargoJobs = 2;
+    cargoDebug = 0;
+  };
+  # Optional for an explicit or discovered profile:
+  # resourceDefaults.my-project = "rust";
+};
+```
+
+Select **rust** in **New session**, or open **Resources** on a running session
+for current and peak cgroup memory, OOM kill count and live CPU/memory changes.
+Peak is unavailable on older kernels. Lowering the hard limit can kill running
+processes, including Pi. `memory.high` encourages reclaim; it cannot make an
+oversized build fit. **Shared** removes per-session limits, not Docker's limits.
+This is not a reservation: multiple groups together can still exhaust the
+container. Swap policy remains inherited. Work handed to an independent service
+(e.g. an external daemon) is not a descendant and isn't charged here.
+
+At **launch**, the example sets `CARGO_BUILD_JOBS=2`, `CARGO_PROFILE_DEV_DEBUG=0`
+and `CARGO_PROFILE_TEST_DEBUG=0` for Pi and its children. No `.cargo/config.toml`
+changes. These are defaults, not enforcement: e.g. `cargo build -j 8` overrides
+the job count but not the kernel limits. Changing a live preset does not rewrite
+running processes' environments. Use `cargo build -j 2` in an existing shell
+or resume the conversation to pick up launch settings.
+
+`GET /v1/profiles` advertises `resourcePresets` and `resourceDefaults` when enabled.
+`POST /v1/sessions` accepts `resourcePreset` (name or `null` for Shared). Omission
+preserves the choice for the saved native ID, otherwise uses the project default
+or Shared. Fork/revert inherit the current preset in a new group. An unknown
+saved name requires an explicit replacement on resume (`sessions:write`).
+`GET /v1/sessions/:id/resources` requires `sessions:read`; `PUT` requires
+`sessions:write` and exactly `{"resourcePreset":"rust"}` or a null value. Send
+`X-Pi-Session-Id` with the native UUID to guard against conversation replacement.
+
+The NixOS module owns `--cgroup-parent=system-agentbox.slice`; do not specify a
+second parent. A socket-activated host helper checks peer credentials, Docker
+scope, PID namespace, launcher parentage and the managed preset. It moves
+existing processes into a `main` leaf on first use so the Docker scope can
+have child controllers. A launcher waits on a private pipe until its `pi-<uuid>`
+leaf is configured and placement confirmed. This precedes Bubblewrap, Pi and
+all local Bash, detached builds and workflow children. The broker socket is
+outside Bubblewrap; neither a writable cgroup mount nor Docker access is needed
+inside Agentbox. Empty groups are removed on exit or the next launch.
+With presets enabled **all** launches, including Shared, require placement;
+broker failure never falls back to unconstrained execution. With no presets
+there is no broker, extra mount or launch gate.
+
+After a container recreation, check the host journal for `agentbox-pi-resources@*`
+if placement fails. On a test host, start a Shared and a rust session, check
+`/proc/self/cgroup` in each Bash and its children, and compare their distinct
+leaves under `/sys/fs/cgroup/system.slice/system-agentbox.slice/docker-*.scope/`
+on the host. Confirm `memory.high`, `memory.max`, `cpu.max` and that switching
+one preset changes only that leaf. Verify `docker exec` still works. No OOM
+stress test is necessary on a production host.
+
 ### Per-profile filesystem sandbox
 
 Agentbox's NixOS and nix-darwin container modules enable
