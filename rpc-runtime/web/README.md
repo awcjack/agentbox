@@ -327,9 +327,11 @@ sidebar preferences and model visibility remain available in the modal.
 - After each user turn, write/edit/patch/delete/move tool calls are summarized in
   an **Edited N files** card with approximate `+`/`-` line counts from tool
   arguments (not a git diff). The first three paths are listed; the rest expand
-  under **Show more files**. Failed tool results are omitted. No undo/backend.
-  Click a path to open the **file preview** pane. Text previews use the latest
-  matching write/edit/read in the transcript (safe Markdown or monospace text).
+  under **Show more files**. Failed changes are omitted. For bulk writes and
+  edits, only completed files appear, even if the batch later failed.
+  Click a path to open the **file preview** pane. Text previews show the latest
+  matching write, edit replacement text, or read result, including individual
+  files from bulk calls (safe Markdown or monospace text).
   For raster images (PNG, JPEG, GIF, WebP, BMP, AVIF) and PDFs, an online,
   writable session opens the current workspace file using the same authenticated
   preview and download as **Open file…**. Historical or read-only sessions keep
